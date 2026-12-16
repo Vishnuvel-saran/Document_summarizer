@@ -48,6 +48,9 @@ class Settings:
         self.summarization_map_max_chars = int(
             values.get("SUMMARIZATION_MAP_MAX_CHARS", "12000")
         )
+        self.summarization_max_tokens = int(
+            values.get("SUMMARIZATION_MAX_TOKENS", "4096")
+        )
         self.summarization_reduce_max_chars = int(
             values.get("SUMMARIZATION_REDUCE_MAX_CHARS", "12000")
         )

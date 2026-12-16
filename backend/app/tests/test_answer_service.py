@@ -224,6 +224,30 @@ def test_answer_client_complete_calls_openai_and_returns_text() -> None:
     mock_openai.chat.completions.create.assert_called_once()
 
 
+def test_answer_client_allows_summary_specific_reasoning_and_token_budget() -> None:
+    from unittest.mock import MagicMock
+
+    mock_openai = MagicMock()
+    choice = MagicMock()
+    choice.message.content = "  Summary JSON.  "
+    mock_openai.chat.completions.create.return_value.choices = [choice]
+
+    client = OpenRouterAnswerClient(api_key="key", _client=mock_openai)
+    assert client.complete(
+        [{"role": "user", "content": "Summarize"}],
+        max_tokens=4096,
+        reasoning_effort="none",
+    ) == "Summary JSON."
+
+    mock_openai.chat.completions.create.assert_called_once_with(
+        model="nvidia/nemotron-3.5-super-vl:free",
+        messages=[{"role": "user", "content": "Summarize"}],
+        max_tokens=4096,
+        temperature=0.2,
+        extra_body={"reasoning": {"effort": "none"}},
+    )
+
+
 def test_answer_client_raises_on_empty_response() -> None:
     from unittest.mock import MagicMock
 
@@ -233,6 +257,29 @@ def test_answer_client_raises_on_empty_response() -> None:
     client = OpenRouterAnswerClient(api_key="key", _client=mock_openai)
     with pytest.raises(AnswerClientError, match="empty response"):
         client.complete([{"role": "user", "content": "Hello"}])
+
+
+def test_answer_client_logs_safe_metadata_for_contentless_response(caplog: pytest.LogCaptureFixture) -> None:
+    from unittest.mock import MagicMock
+
+    mock_openai = MagicMock()
+    choice = MagicMock()
+    choice.finish_reason = "length"
+    choice.message.content = None
+    choice.message.refusal = None
+    choice.message.reasoning = None
+    choice.message.tool_calls = []
+    choice.message.model_extra = None
+    response = mock_openai.chat.completions.create.return_value
+    response.choices = [choice]
+    response.model_extra = None
+
+    client = OpenRouterAnswerClient(api_key="key", _client=mock_openai)
+    with pytest.raises(AnswerClientError, match="empty response"):
+        client.complete([{"role": "user", "content": "Hello"}])
+
+    assert "finish_reason=length" in caplog.text
+    assert "reasoning_present=False" in caplog.text
 
 
 def test_answer_client_wraps_provider_error() -> None:

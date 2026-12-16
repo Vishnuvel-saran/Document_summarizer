@@ -128,6 +128,7 @@ CHUNK_TOKENIZER_ENCODING=cl100k_base
 ANSWER_API_KEY=<separate-openrouter-answer-key>
 ANSWER_MODEL=nvidia/nemotron-3.5-super-vl:free
 ANSWER_MAX_TOKENS=1024
+SUMMARIZATION_MAX_TOKENS=4096
 SUMMARIZATION_MAP_MAX_CHARS=12000
 SUMMARIZATION_REDUCE_MAX_CHARS=12000
 SUMMARIZATION_MAX_REDUCTION_LEVELS=4
@@ -136,6 +137,7 @@ SUMMARIZATION_MAX_REDUCTION_LEVELS=4
 Note: modern Supabase projects normally use JWKS/RS256 verification and do not require `SUPABASE_JWT_SECRET`. The service-role key must never be exposed to the browser. The frontend should only use non-sensitive client-facing configuration.
 
 Keep `OPENROUTER_API_KEY` in the backend environment only. Processing sends extracted document text to the selected OpenRouter embedding model.
+Answer generation and summarization use the separate `ANSWER_API_KEY`; check that key in OpenRouter for their usage.
 
 ## Frontend setup
 

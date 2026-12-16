@@ -417,6 +417,7 @@ def summarize_document(
         answer_client,
         map_max_chars=settings.summarization_map_max_chars,
         reduce_max_chars=settings.summarization_reduce_max_chars,
+        max_output_tokens=settings.summarization_max_tokens,
         max_reduction_levels=settings.summarization_max_reduction_levels,
     )
     try:
@@ -430,6 +431,7 @@ def summarize_document(
     except EvidenceValidationError as exc:
         raise HTTPException(status_code=502, detail="Summary evidence validation failed.") from exc
     except SummarizationError as exc:
+        logger.warning("Summarization failed for document %s: %s", document_id, str(exc))
         raise HTTPException(status_code=503, detail="Summarization service unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

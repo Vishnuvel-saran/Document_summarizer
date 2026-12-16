@@ -21,7 +21,7 @@ class ReplyClient:
             json.dumps({"executive_summary": "Payment is due within 30 days.", "findings": [{"text": "Payment is due in 30 days.", "category": "obligation", "evidence_chunk_ids": ["c1"]}], "limitations": []}),
         ])
 
-    def complete(self, messages: list[dict]) -> str:
+    def complete(self, messages: list[dict], **kwargs: object) -> str:
         return next(self.replies)
 
 

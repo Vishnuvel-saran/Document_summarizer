@@ -18,9 +18,11 @@ class FakeClient:
         self.replies = list(replies)
         self.error = error
         self.calls: list[list[dict]] = []
+        self.call_options: list[dict[str, object]] = []
 
-    def complete(self, messages: list[dict]) -> str:
+    def complete(self, messages: list[dict], **kwargs: object) -> str:
         self.calls.append(messages)
+        self.call_options.append(kwargs)
         if self.error:
             raise self.error
         return self.replies.pop(0)
@@ -44,13 +46,18 @@ def test_short_document_returns_structured_summary_and_database_metadata() -> No
         json.dumps({"findings": [{"text": "Payment is due in 30 days.", "category": "obligation", "evidence_chunk_ids": ["c1"]}], "limitations": []}),
         json.dumps({"executive_summary": "The agreement requires payment within 30 days.", "findings": [{"text": "Payment is due in 30 days.", "category": "obligation", "evidence_chunk_ids": ["c1"]}], "limitations": []}),
     ]
-    service = HierarchicalSummarizationService(FakeClient(replies))
+    client = FakeClient(replies)
+    service = HierarchicalSummarizationService(client)
     result = service.summarize(document_id="doc-1", style="concise", chunks=[_chunk("c1", "Payment is due in 30 days.")])
 
     assert result.executive_summary.startswith("The agreement")
     assert result.findings[0].evidence[0].chunk_id == "c1"
     assert result.findings[0].evidence[0].page_number == 2
     assert result.findings[0].evidence[0].section_title == "Terms"
+    assert client.call_options == [
+        {"max_tokens": 4096, "reasoning_effort": "none"},
+        {"max_tokens": 4096, "reasoning_effort": "none"},
+    ]
 
 
 def test_long_document_creates_multiple_map_groups_and_preserves_order() -> None:

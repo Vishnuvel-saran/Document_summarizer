@@ -47,7 +47,7 @@ Example request:
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/documents \
   -H "Authorization: Bearer <jwt>" \
-  -F "file=@sample.pdf"
+  -F "file=@samp2.pdf"
 ```
 
 Example response:

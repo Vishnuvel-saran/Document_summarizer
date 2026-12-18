@@ -114,7 +114,9 @@ Planned. This endpoint will fetch a document record and its current metadata.
 
 ### POST /api/v1/documents/{document_id}/chat
 
-Planned. This endpoint will accept a question about a document and return a grounded answer, likely with citation metadata.
+Planned. The current grounded question endpoint is `POST /api/v1/documents/{document_id}/answer`.
+
+## Implemented document analysis endpoints
 
 ### POST /api/v1/documents/{document_id}/summary
 
@@ -140,8 +142,37 @@ Successful response:
 
 The backend validates every model-returned chunk ID against the authenticated owner's original authorized chunks. Database metadata replaces any page or section values returned by the model. Unknown evidence IDs fail validation; no summary is accepted with fabricated citations.
 
+### POST /api/v1/documents/{document_id}/extract
+
+Purpose: return transient, structured clause findings for an authenticated user's document. The response includes the category, exact source quotation, plain-language explanation, server-classified importance, source chunk ID, and page number from stored chunk metadata.
+
+Request body: none.
+
+Successful response:
+
+```json
+{
+  "document_id": "8d68f59b-2eb6-4269-836e-024a4d6f4c67",
+  "clauses": [
+    {
+      "category": "termination",
+      "title": "Termination notice period",
+      "clause_text": "The tenant shall provide thirty days' written notice before terminating the agreement.",
+      "explanation": "The tenant must give written notice at least thirty days before termination.",
+      "importance": "medium",
+      "chunk_id": "<chunk-id>",
+      "page_number": 4
+    }
+  ]
+}
+```
+
+Only evidence-backed findings are returned. The backend verifies each referenced chunk belongs to the authorized document and that the quotation occurs verbatim in that chunk; page numbers are read from stored metadata, and importance is classified by the server rather than accepted from the model. Documents without usable text or relevant clauses return an empty `clauses` list. Unknown references or non-matching quotations fail validation.
+
+## Remaining planned endpoints
+
 ### GET /api/v1/documents/{document_id}/findings
 
-Planned. This endpoint will expose extracted findings, legal clauses, obligations, deadlines, penalties, exceptions, and renewal language.
+Not implemented. Use `POST /api/v1/documents/{document_id}/extract` for the current transient clause findings.
 
 Document-specific authorization will be enforced by the backend when these endpoints are implemented. The frontend will not be trusted to enforce document access restrictions.

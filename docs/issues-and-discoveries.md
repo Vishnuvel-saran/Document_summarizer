@@ -86,7 +86,7 @@ The Day 3 extraction and upload path existed, but chunks were not generated, no 
 - Opt-in live Supabase integration: `2 passed`; it uploaded a temporary synthetic PDF to the private bucket, downloaded it, parsed/chunked it, persisted deterministic stub vectors/provenance to pgvector, confirmed unchanged reprocessing skips embeddings, and cleaned up the temporary row/object.
 - Unit tests mock the LangChain embedding client and validate OpenRouter base URL/model configuration, batching, model/vector checks, and sanitized failures.
 - Real OpenRouter embeddings remain unverified because `OPENROUTER_API_KEY` is absent.
-- Retrieval/search, OCR, ANN indexing, and frontend processing UI remain deferred.
+- At this Day 4 checkpoint, retrieval/search, OCR, ANN indexing, and frontend processing UI remained deferred. Retrieval/search were implemented in later phases; OCR, ANN indexing, and frontend processing UI remain future work.
 
 ### Changes reverted
 

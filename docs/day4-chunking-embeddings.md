@@ -55,6 +55,6 @@ Database access uses a privileged direct SQL connection that may bypass RLS. Rep
 
 Run isolated tests with `PYTHONPATH=. pytest app/tests -q`. Run live Supabase Storage/DB tests with `RUN_SUPABASE_INTEGRATION=1 PYTHONPATH=. pytest app/tests/test_pgvector_integration.py -q`; these use synthetic vectors rather than calling OpenRouter.
 
-## Deferred scope and limitations
+## Later phases and remaining limitations
 
-BM25/vector retrieval, hybrid search, reranking, OCR, summarization, clause extraction, and chat remain deferred. API credentials are required to generate real embeddings. Changing the model or vector dimension requires reprocessing/re-embedding all affected documents and an explicit schema migration if the dimension changes.
+The Day 4 processing path is now followed by BM25/vector and hybrid retrieval, grounded answers, hierarchical summarization, and evidence-backed clause extraction. These later workflows are documented in the API contract and [Day 7 clause extraction guide](./day7-clause-extraction.md). Advanced reranking and scanned-document OCR remain out of scope. API credentials are required to generate real embeddings. Changing the model or vector dimension requires reprocessing/re-embedding all affected documents and an explicit schema migration if the dimension changes.

@@ -39,6 +39,6 @@ The parser returns a `DocumentExtractionResult` containing:
 
 PDF blocks are page-aware and keep a source page number. DOCX blocks preserve heading and table structure where possible.
 
-## Future extension points
+## Downstream document workflows
 
-The Day 4 processing endpoint reuses these extraction blocks to create structure-aware chunks, obtain embeddings through OpenRouter, and persist provenance/vector rows. Retrieval, search, and Q&A remain future work.
+The authenticated processing endpoint reuses these extraction blocks to create structure-aware chunks, obtain embeddings through OpenRouter, and persist provenance/vector rows. Later workflows use those ordered chunks for BM25, semantic and hybrid retrieval, grounded answers, hierarchical summaries, and evidence-backed clause extraction. See the [API contract](./api-contract.md) for the current routes and the [Day 7 clause extraction guide](./day7-clause-extraction.md) for extraction behavior.

@@ -4,7 +4,7 @@ This repository is the foundation for an AI-powered document intelligence platfo
 
 ## Current implementation status
 
-Completed for Day 1 through Day 6:
+Completed for Day 1 through Day 7:
 
 - React + Vite frontend with a backend status indicator
 - FastAPI API with `GET /api/v1/health`
@@ -27,12 +27,13 @@ Completed for Day 1 through Day 6:
 - **Search API**: `POST /api/v1/documents/{document_id}/search` supporting `bm25`, `semantic`, and `hybrid` modes
 - **Grounded chat**: `POST /api/v1/documents/{document_id}/answer` with validated chunk citations
 - **Hierarchical summary**: `POST /api/v1/documents/{document_id}/summary` with map, reduce, and evidence-validation stages
+- **Fine-print extraction**: `POST /api/v1/documents/{document_id}/extract` returns structured clauses with exact, validated source quotations and stored page metadata
 - architecture, database, ingestion, and API documentation
 - backend and frontend tests
 
 Deferred to future phases:
 
-- legal extraction and advanced reranking workflows
+- advanced reranking workflows
 - full auth UI and session flows
 - production deployment and monitoring
 
@@ -47,7 +48,9 @@ The system separates the browser UI from the trusted backend service boundary.
 - API style: versioned `/api/v1`
 - Persistence: Supabase PostgreSQL with SQLAlchemy + Psycopg and pgvector
 - Auth boundary: Supabase Auth + backend JWT verification and owner-scoped processing
-- Embeddings: backend-only OpenRouter embeddings through LangChain; retrieval remains deferred
+- Retrieval: BM25, pgvector semantic search, and hybrid RRF over owner-authorized chunks
+- Generation: separate answer, hierarchical summarization, and fine-print extraction services using the configured chat model
+- Evidence: summary citations and extracted clause quotations are validated against stored, owner-scoped chunks
 
 See the architecture, API, and database documents under `docs/`.
 
@@ -100,7 +103,8 @@ The app exposes:
 - `POST /api/v1/documents/{document_id}/search` for BM25, semantic, and hybrid retrieval
 - `POST /api/v1/documents/{document_id}/answer` for grounded document questions
 - `POST /api/v1/documents/{document_id}/summary` for hierarchical document summarization
-- Swagger UI at `http://127.0.0.1:8000/docs`
+- `POST /api/v1/documents/{document_id}/extract` for evidence-backed clause extraction
+- Swagger UI at `http://127.0.0.1:8000/docs`
 ## Supabase and database setup
 
 1. Create a Supabase project if one does not already exist.
@@ -134,10 +138,11 @@ SUMMARIZATION_REDUCE_MAX_CHARS=12000
 SUMMARIZATION_MAX_REDUCTION_LEVELS=4
 ```
 
+Clause extraction uses the same `ANSWER_API_KEY` and `ANSWER_MODEL` as answer generation and summarization. It reuses `SUMMARIZATION_MAP_MAX_CHARS` to bound model input groups and `SUMMARIZATION_MAX_TOKENS` for output; no extraction-specific environment variables are required.
+
 Note: modern Supabase projects normally use JWKS/RS256 verification and do not require `SUPABASE_JWT_SECRET`. The service-role key must never be exposed to the browser. The frontend should only use non-sensitive client-facing configuration.
 
-Keep `OPENROUTER_API_KEY` in the backend environment only. Processing sends extracted document text to the selected OpenRouter embedding model.
-Answer generation and summarization use the separate `ANSWER_API_KEY`; check that key in OpenRouter for their usage.
+Keep `OPENROUTER_API_KEY` in the backend environment only. Processing sends extracted document text to the selected OpenRouter embedding model. Document Q&A uses `OPENROUTER_API_KEY` for query embeddings and `ANSWER_API_KEY` for the generated answer. Document summarization and clause extraction use `ANSWER_API_KEY` only.
 
 ## Frontend setup
 
@@ -196,7 +201,7 @@ npm test -- --run
 - The backend must verify Supabase-issued JWTs before trusting a user identity.
 - Database ownership and RLS policies are designed to prevent cross-user access when requests run under a user-scoped role.
 - A privileged database role can bypass RLS; therefore the backend must still enforce ownership-aware service logic when using privileged credentials.
-- Protected upload and processing requests verify Supabase JWTs and derive ownership from the verified `sub` claim.
+- Protected upload, processing, search, answer, summary, and extraction requests verify Supabase JWTs and derive ownership from the verified `sub` claim.
 - Direct SQL uses a privileged database connection, so repository operations explicitly scope document access by both document ID and authenticated owner ID rather than relying only on RLS.
 
 ## API documentation
@@ -205,6 +210,8 @@ npm test -- --run
 - Architecture: `docs/architecture.md`
 - Database design: `docs/database-design.md`
 - Day 4 chunking and embeddings: `docs/day4-chunking-embeddings.md`
+- Day 5 retrieval evaluation: `docs/day5-retrieval-eval.md`
+- Day 7 fine-print and clause extraction: `docs/day7-clause-extraction.md`
 - Troubleshooting history: `docs/issues-and-discoveries.md`
 - Decisions: `docs/decisions.md`
 - Health endpoint contract: `GET /api/v1/health`
@@ -213,4 +220,4 @@ npm test -- --run
 
 ## Future phases
 
-LLM orchestrator, OpenRouter routing, summarization, clause extraction, chat, and reranking remain deferred. Scanned-document OCR is not implemented.
+Advanced reranking, a full authentication UI/session flow, and production deployment and monitoring remain future work. Scanned-document OCR is not implemented; documents without extractable text cannot currently be processed.

@@ -21,6 +21,7 @@ from app.repositories.document_chunk_repository import (
 from app.schemas.db_health import DBHealthResponse
 from app.schemas.document_processing import DocumentProcessingResponse
 from app.schemas.document_upload import DocumentUploadResponse, ExtractionSummary
+from app.schemas.extraction import DocumentExtractionResponse
 from app.schemas.health import HealthResponse
 from app.schemas.retrieval import (
     DocumentAnswerRequest,
@@ -36,6 +37,11 @@ from app.services.document_parser import parse_docx, parse_pdf
 from app.services.document_processing_service import (
     DocumentProcessingError,
     DocumentProcessingService,
+)
+from app.services.extraction import (
+    ClauseExtractionService,
+    EvidenceValidationError as ExtractionEvidenceValidationError,
+    ExtractionError,
 )
 from app.services.embeddings.openrouter_provider import EmbeddingProviderError
 from app.services.embeddings.openrouter_provider import OpenRouterEmbeddingProvider
@@ -433,6 +439,50 @@ def summarize_document(
     except SummarizationError as exc:
         logger.warning("Summarization failed for document %s: %s", document_id, str(exc))
         raise HTTPException(status_code=503, detail="Summarization service unavailable.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post(
+    f"{settings.api_v1_prefix}/documents/{{document_id}}/extract",
+    response_model=DocumentExtractionResponse,
+)
+def extract_document_clauses(
+    document_id: UUID,
+    user: Annotated[dict, Depends(get_current_user)],
+    repository: Annotated[DocumentChunkRepository, Depends()],
+    answer_client: Annotated[OpenRouterAnswerClient, Depends(get_answer_client)],
+) -> DocumentExtractionResponse:
+    owner_user_id = str(user.get("sub") or user.get("id") or "")
+    if not owner_user_id:
+        raise HTTPException(status_code=401, detail="Invalid authenticated user.")
+
+    document = repository.get_owned_document(str(document_id), owner_user_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    chunks = repository.list_chunks(str(document_id), owner_user_id)
+    service = ClauseExtractionService(
+        answer_client,
+        max_input_chars=settings.summarization_map_max_chars,
+        max_output_tokens=settings.summarization_max_tokens,
+    )
+    try:
+        return service.extract(document_id=str(document_id), chunks=chunks)
+    except ExtractionEvidenceValidationError as exc:
+        logger.warning(
+            "Clause extraction evidence validation failed for document %s: %s",
+            document_id,
+            str(exc),
+        )
+        raise HTTPException(
+            status_code=502, detail=str(exc)
+        ) from exc
+    except ExtractionError as exc:
+        logger.warning("Clause extraction failed for document %s: %s", document_id, str(exc))
+        raise HTTPException(
+            status_code=503, detail="Clause extraction service unavailable."
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

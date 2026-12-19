@@ -21,7 +21,18 @@ class DBSettings:
 
 
 settings = DBSettings()
-engine: Engine = create_engine(settings.database_url, pool_pre_ping=True)
+
+
+def _create_engine(database_url: str) -> Engine:
+    return create_engine(
+        database_url,
+        pool_pre_ping=True,
+        # Avoid named-statement collisions through the Supabase transaction pooler.
+        connect_args={"prepare_threshold": None},
+    )
+
+
+engine: Engine = _create_engine(settings.database_url)
 
 
 @contextmanager

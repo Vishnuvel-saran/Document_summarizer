@@ -13,12 +13,18 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app import db as db_module
 from app.auth import get_current_user
 from app.core.config import settings
+from app.repositories.conversation_repository import (
+    ConversationNotFoundError,
+    ConversationRepository,
+)
 from app.repositories.document_chunk_repository import (
     DocumentChunkRepository,
     DocumentNotFoundError,
     DocumentNotReadyError,
+    EmbeddingModelMismatchError,
 )
 from app.schemas.db_health import DBHealthResponse
+from app.schemas.chat import ChatAskRequest, ChatAskResponse
 from app.schemas.document_processing import DocumentProcessingResponse
 from app.schemas.document_upload import DocumentUploadResponse, ExtractionSummary
 from app.schemas.extraction import DocumentExtractionResponse
@@ -43,6 +49,7 @@ from app.services.extraction import (
     EvidenceValidationError as ExtractionEvidenceValidationError,
     ExtractionError,
 )
+from app.services.qa import ConversationQAService, QAError
 from app.services.embeddings.openrouter_provider import EmbeddingProviderError
 from app.services.embeddings.openrouter_provider import OpenRouterEmbeddingProvider
 from app.services.retrieval.service import RetrievalService
@@ -335,6 +342,15 @@ def get_answer_client() -> OpenRouterAnswerClient:
     )
 
 
+def get_chat_retrieval_service(
+    repository: Annotated[DocumentChunkRepository, Depends()],
+    embedding_provider: Annotated[
+        OpenRouterEmbeddingProvider, Depends(get_embedding_provider)
+    ],
+) -> RetrievalService:
+    return RetrievalService(repository, embedding_provider)
+
+
 @app.post(
     f"{settings.api_v1_prefix}/documents/{{document_id}}/answer",
     response_model=DocumentAnswerResponse,
@@ -396,6 +412,126 @@ def answer_document_question(
         cited_chunk_ids=result.cited_chunk_ids,
         invalid_citations=result.invalid_citations,
         retrieved_chunks=chunks,
+    )
+
+
+@app.post(
+    f"{settings.api_v1_prefix}/chat/ask",
+    response_model=ChatAskResponse,
+)
+def ask_document_chat(
+    request: ChatAskRequest,
+    user: Annotated[dict, Depends(get_current_user)],
+    document_repository: Annotated[DocumentChunkRepository, Depends()],
+    conversation_repository: Annotated[ConversationRepository, Depends()],
+    retrieval_service: Annotated[
+        RetrievalService, Depends(get_chat_retrieval_service)
+    ],
+    answer_client: Annotated[OpenRouterAnswerClient, Depends(get_answer_client)],
+) -> ChatAskResponse:
+    owner_user_id = str(user.get("sub") or user.get("id") or "")
+    if not owner_user_id:
+        raise HTTPException(status_code=401, detail="Invalid authenticated user.")
+
+    document_id = str(request.document_id)
+    document = document_repository.get_owned_document(document_id, owner_user_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if document.get("status") != "ready":
+        raise HTTPException(
+            status_code=400, detail="Document is not ready for retrieval."
+        )
+
+    conversation_id = (
+        str(request.conversation_id) if request.conversation_id is not None else None
+    )
+    history: list[dict] = []
+    if conversation_id is not None:
+        loaded_history = conversation_repository.get_recent_messages(
+            conversation_id,
+            owner_user_id,
+            document_id,
+            settings.chat_history_message_limit,
+        )
+        if loaded_history is None:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        history = loaded_history
+
+    qa_service = ConversationQAService(
+        answer_client,
+        max_history_messages=settings.chat_history_message_limit,
+    )
+    try:
+        retrieval_query = qa_service.resolve_question(request.question, history)
+    except QAError as exc:
+        logger.warning("Chat question resolution failed for document %s: %s", document_id, str(exc))
+        raise HTTPException(
+            status_code=503, detail="Chat service unavailable."
+        ) from exc
+
+    search_request = DocumentSearchRequest(
+        document_id=document_id,
+        query=retrieval_query,
+        mode=request.retrieval_mode,
+        top_k=settings.chat_retrieval_top_k,
+    )
+    try:
+        retrieved_chunks = retrieval_service.search(search_request, owner_user_id)
+    except DocumentNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Document not found.") from exc
+    except DocumentNotReadyError as exc:
+        raise HTTPException(
+            status_code=400, detail="Document is not ready for retrieval."
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except EmbeddingModelMismatchError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Retrieval embeddings are unavailable. Reprocess the document.",
+        ) from exc
+    except EmbeddingProviderError as exc:
+        raise HTTPException(
+            status_code=503, detail="Embedding provider unavailable."
+        ) from exc
+
+    evidence_chunks = retrieved_chunks[: settings.chat_evidence_top_k]
+    logger.info(
+        "Chat retrieval returned %d chunks; passing %d evidence chunks to answer generation.",
+        len(retrieved_chunks),
+        len(evidence_chunks),
+    )
+    try:
+        result = qa_service.answer(
+            question=request.question,
+            resolved_question=retrieval_query,
+            history=history,
+            chunks=evidence_chunks,
+        )
+    except QAError as exc:
+        logger.warning("Chat answer generation failed for document %s: %s", document_id, str(exc))
+        raise HTTPException(
+            status_code=503, detail="Chat service unavailable."
+        ) from exc
+
+    try:
+        persisted = conversation_repository.persist_exchange(
+            conversation_id=conversation_id,
+            document_id=document_id,
+            user_id=owner_user_id,
+            question=request.question,
+            answer=result.answer,
+            evidence=[citation.model_dump(mode="json") for citation in result.citations],
+        )
+    except ConversationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Conversation not found.") from exc
+
+    return ChatAskResponse(
+        answer=result.answer,
+        citations=result.citations,
+        insufficient_evidence=result.insufficient_evidence,
+        conversation_id=persisted["conversation_id"],
+        message_id=persisted["assistant_message_id"],
     )
 
 

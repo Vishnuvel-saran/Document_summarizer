@@ -22,6 +22,29 @@ def test_database_settings_validates_configuration() -> None:
     assert settings.supabase_anon_key == "anon-key"
 
 
+def test_database_engine_disables_psycopg_auto_prepare(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    test_engine = create_engine("sqlite://")
+
+    def capture_engine(url: str, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return test_engine
+
+    monkeypatch.setattr(db_module, "create_engine", capture_engine)
+
+    db_module._create_engine(
+        "postgresql+psycopg://user:pass@localhost:5432/app"
+    )
+
+    assert captured["url"] == (
+        "postgresql+psycopg://user:pass@localhost:5432/app"
+    )
+    assert captured["pool_pre_ping"] is True
+    assert captured["connect_args"] == {"prepare_threshold": None}
+    test_engine.dispose()
+
+
 def test_db_health_returns_ok_when_database_is_available(monkeypatch) -> None:
     monkeypatch.setattr("app.db.is_database_available", lambda: True)
 

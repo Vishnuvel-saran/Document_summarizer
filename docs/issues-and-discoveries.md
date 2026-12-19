@@ -140,3 +140,47 @@ The Day 5 spec mentioned adding an HNSW vector index. This project follows the c
 
 - No application code changes were reverted. The `.env` changes are local configuration only and are not tracked by Git.
 
+## 2026-12-20: Day 7 clause extraction and Day 8 conversational QA
+
+### Day 7: clause-extraction provider output and evidence validation
+
+- The extraction endpoint returned `502` when a model-generated clause quotation was not present verbatim in its source chunk. This is an evidence-validation failure, not proof that the document has no clauses.
+- A later request returned `503` because the provider response did not match the structured output schema.
+- The extraction service now makes one bounded retry to correct an inexact quotation and one bounded retry for malformed structured output. It can parse valid JSON surrounded by Markdown fences or prose, but it still rejects fabricated chunk IDs and quotations that do not occur in the source text.
+- Importance remains server-classified, and page numbers are read from stored chunk metadata. Retries do not weaken evidence validation.
+- The Day 7 route is `POST /api/v1/documents/{document_id}/extract` (not the Day 8 chat route). The extraction contract and behavior are documented in `docs/api-contract.md` and `docs/day7-clause-extraction.md`.
+
+### Day 8: follow-up question returned insufficient evidence
+
+- The first `samp2.pdf` question, asking for the lowest salary-package category, correctly returned `Regular` with a page-1 citation.
+- The follow-up, “What are the other packages before it?”, returned the insufficient-evidence response even though page 1 lists `Marquee`, `Super Dream`, `Dream`, then `Regular`.
+- The follow-up resolver's standalone question was already used for retrieval, but answer generation received only the original pronoun-based question and recent history. It therefore had to infer the referent again and could abstain.
+- Answer generation now receives both the original question and the resolver's standalone question. The original intent and history remain available, while only retrieved document chunks count as evidence. A regression test covers the package-order follow-up.
+- The chat implementation is split across `backend/app/schemas/chat.py`, `backend/app/services/qa.py`, `backend/app/repositories/conversation_repository.py`, and `POST /api/v1/chat/ask` in `backend/app/main.py`; `docs/day8-conversational-qa.md` and the API contract describe its request and response.
+
+### Day 8: first-turn package ranking returned insufficient evidence
+
+- A fresh conversation asked which package is second-highest and its LPA range. The endpoint returned `200` with the fixed insufficient-evidence answer.
+- Running the local `samp2.pdf` through the same parser and chunker produced five chunks; the explicit `Marquee`, `Super Dream`, `Dream`, and `Regular` ranges are together in the page-1 chunk. Local BM25 ranks that chunk within the configured five-chunk evidence window. This supports that the source contains an answer, but it does not prove which chunks the live database returned.
+- The response alone cannot distinguish an empty retrieval result, an explicit model abstention, absent citations, or a rejected citation. The service now logs these outcomes separately (without logging document text or credentials), and the API logs retrieved/evidence chunk counts.
+- The answer prompt now permits simple, deterministic comparisons from explicit numeric ranges and ordering in retrieved evidence. A regression test verifies that the stated `10–20 lakh per annum` range can support `Super Dream` as the second-highest category.
+- After that prompt/logging update, first-turn questions for the second- and third-highest package and their LPA ranges still returned `200` with the fixed insufficient-evidence answer. The source indicates `Super Dream` (`10–20 lakh per annum`) and `Dream` (`5–10 lakh per annum`), respectively.
+- The user supplied the backend warning `Chat answer contained invalid citation evidence`. This confirms retrieval and answer generation ran, but the server rejected at least one model citation because its chunk ID was not in the retrieved set or its quotation was not an exact substring. The warning deliberately does not log the quote or document content, so it does not identify which of those two checks failed.
+- The QA service now asks the model once to correct an invalid citation, requiring an exact source substring and a supplied chunk ID. It validates the retry with the same strict checks and abstains if the correction is still invalid. Tests cover successful correction and continued rejection of invalid evidence.
+- The subsequent live behavior remains to be verified after restarting the API. Do not copy access tokens into shared logs.
+
+### Day 8: duplicate prepared statement during retrieval
+
+- A fresh `POST /api/v1/chat/ask` request returned `500` while hybrid retrieval was executing a database `SELECT` for the document. The traceback identifies `psycopg.errors.DuplicatePreparedStatement: prepared statement "_pg3_0" already exists`, raised through SQLAlchemy/psycopg before answer generation. This is separate from authentication, document ownership, and answer-model errors.
+- The configured Supabase connection uses the transaction pooler. The error is consistent with psycopg's automatic named prepared statements colliding when pooled backend sessions are reused.
+- The database engine now passes `connect_args={"prepare_threshold": None}` to psycopg, disabling automatic prepared-statement creation for this pooled connection. This preserves the existing database URL and pooler setup.
+- A unit test verifies that the application engine supplies this psycopg option. A successful live Supabase retry is still needed to confirm the diagnosis end to end.
+
+### Verification and next checks
+
+- Day 7 focused extraction tests passed after the bounded retries and evidence-validation changes.
+- The full backend suite after the follow-up, package-ranking, citation-retry, and database-engine changes: `123 passed, 3 skipped`.
+- The follow-up regression test verifies that the resolved standalone question reaches answer generation. Unit tests verify the psycopg option, but do not exercise Supabase's live transaction pooler.
+- After restarting the API with the updated code, check `GET /api/v1/db-health`, then test chat with a newly created conversation. If the prepared-statement error persists, capture the new sanitized traceback and verify which driver/pooler URL the running process actually loaded.
+- Revoke any previously exposed Supabase access token and use a newly issued token for manual testing. Never add bearer tokens, passwords, database URLs, or service-role credentials to this log.
+

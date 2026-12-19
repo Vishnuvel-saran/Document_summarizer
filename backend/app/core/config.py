@@ -57,6 +57,19 @@ class Settings:
         self.summarization_max_reduction_levels = int(
             values.get("SUMMARIZATION_MAX_REDUCTION_LEVELS", "4")
         )
+        self.chat_retrieval_top_k = int(values.get("CHAT_RETRIEVAL_TOP_K", "10"))
+        self.chat_evidence_top_k = int(values.get("CHAT_EVIDENCE_TOP_K", "5"))
+        self.chat_history_message_limit = int(
+            values.get("CHAT_HISTORY_MESSAGE_LIMIT", "10")
+        )
+        if not 1 <= self.chat_retrieval_top_k <= 50:
+            raise ValueError("CHAT_RETRIEVAL_TOP_K must be between 1 and 50.")
+        if not 1 <= self.chat_evidence_top_k <= self.chat_retrieval_top_k:
+            raise ValueError(
+                "CHAT_EVIDENCE_TOP_K must be between 1 and CHAT_RETRIEVAL_TOP_K."
+            )
+        if self.chat_history_message_limit <= 0:
+            raise ValueError("CHAT_HISTORY_MESSAGE_LIMIT must be positive.")
         self.embedding_provider = values.get("EMBEDDING_PROVIDER", "openrouter")
         self.embedding_model = values.get(
             "EMBEDDING_MODEL", "openai/text-embedding-3-small"

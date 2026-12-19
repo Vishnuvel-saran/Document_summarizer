@@ -1,13 +1,13 @@
 # Architecture
 
-The application separates the browser UI from the trusted FastAPI service. The backend owns document parsing, authorization, persistence, retrieval, model-provider access, and validation of generated evidence. Document analysis is performed by separate answer, summarization, and clause-extraction services.
+The application separates the browser UI from the trusted FastAPI service. The backend owns document parsing, authorization, persistence, retrieval, model-provider access, and validation of generated evidence. Document analysis is performed by separate conversational QA, single-turn answer, summarization, and clause-extraction services.
 
 ## Application components
 
 - **Frontend:** React, Vite, and TypeScript. The current UI reports backend health; protected document workflows are exposed by the API.
 - **API:** FastAPI routes versioned under `/api/v1`, with Pydantic request/response contracts and centralized error handling.
 - **Authentication and authorization:** Supabase-issued JWT verification. Protected routes derive the user ID from the verified token and repositories scope document queries by both document and owner IDs.
-- **Persistence:** Supabase PostgreSQL via SQLAlchemy and Psycopg. Documents, ordered chunks, source metadata, and embeddings are persisted; summaries and extracted clauses are transient responses.
+- **Persistence:** Supabase PostgreSQL via SQLAlchemy and Psycopg. Documents, ordered chunks, source metadata, embeddings, conversations, and messages are persisted; summaries and extracted clauses are transient responses.
 - **Storage:** Original PDFs and DOCX files are stored in the private Supabase Storage bucket and accessed server-side.
 - **Models:** OpenRouter-compatible embedding and chat APIs are called from the backend. Provider keys are not exposed to the browser.
 
@@ -22,6 +22,14 @@ The document and chunk repository uses owner-scoped SQL even when its database r
 Search supports BM25 lexical retrieval, pgvector semantic retrieval, and hybrid retrieval using reciprocal rank fusion. The answer endpoint retrieves evidence for the user's query and generates a response grounded in those chunks. Returned citation IDs are checked against the retrieved set; the API does not treat the browser as an authorization boundary.
 
 Advanced reranking is not implemented.
+
+## Conversational question answering
+
+`POST /api/v1/chat/ask` accepts a document ID, question, optional conversation ID, and retrieval mode. Without a conversation ID, a new conversation is created after successful answer generation. Existing conversations are checked against both the authenticated owner and requested document before recent messages are loaded.
+
+When history exists, a separate model call rewrites the follow-up as a standalone retrieval query. The original question and recent history are then provided to answer generation, while only retrieved chunks are accepted as evidence. Hybrid retrieval requests 10 fused results by default (up to 20 candidates per retrieval component), and at most 5 chunks are sent to the answer model. These limits and the recent-history limit are configurable.
+
+The answer model returns structured output with citations containing chunk IDs and quotations. The backend validates every citation against the retrieved set and obtains page/section metadata from the stored chunks. Invalid citations receive one bounded correction request and are validated again; empty evidence, model abstention, missing citations, or a still-invalid correction yields an explicit insufficient-evidence response. User and assistant messages are persisted with validated evidence in one transaction only after generation succeeds; history is context, never evidence.
 
 ## Document-wide analysis
 
@@ -44,5 +52,5 @@ Answer generation, summarization, and extraction use the configured chat model t
 
 1. A user uploads a PDF or DOCX; the API validates it, parses its text, and stores the original privately.
 2. The authenticated processing endpoint creates ordered, provenance-bearing chunks and persists embeddings.
-3. Search and answer use retrieval results; summary and clause extraction operate over the complete ordered chunk set.
-4. The backend validates access and evidence, then returns structured results with source references to the caller.
+3. Search and conversational QA use retrieval results; summary and clause extraction operate over the complete ordered chunk set.
+4. The backend validates access and evidence, persists successful chat exchanges, then returns structured results with source references to the caller.

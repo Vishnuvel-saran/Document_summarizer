@@ -4,7 +4,7 @@ This repository is the foundation for an AI-powered document intelligence platfo
 
 ## Current implementation status
 
-Completed for Day 1 through Day 7:
+Completed for Day 1 through Day 8:
 
 - React + Vite frontend with a backend status indicator
 - FastAPI API with `GET /api/v1/health`
@@ -25,7 +25,8 @@ Completed for Day 1 through Day 7:
 - **Semantic retrieval** via pgvector cosine similarity and OpenRouter query embeddings
 - **Hybrid retrieval** combining BM25 and semantic with Reciprocal Rank Fusion (RRF, k0=60)
 - **Search API**: `POST /api/v1/documents/{document_id}/search` supporting `bm25`, `semantic`, and `hybrid` modes
-- **Grounded chat**: `POST /api/v1/documents/{document_id}/answer` with validated chunk citations
+- **Single-turn grounded answers**: `POST /api/v1/documents/{document_id}/answer` with validated chunk citations
+- **Conversational RAG**: `POST /api/v1/chat/ask` resolves follow-ups, validates citations/page references, abstains on unsupported answers, and persists conversation turns
 - **Hierarchical summary**: `POST /api/v1/documents/{document_id}/summary` with map, reduce, and evidence-validation stages
 - **Fine-print extraction**: `POST /api/v1/documents/{document_id}/extract` returns structured clauses with exact, validated source quotations and stored page metadata
 - architecture, database, ingestion, and API documentation
@@ -49,8 +50,9 @@ The system separates the browser UI from the trusted backend service boundary.
 - Persistence: Supabase PostgreSQL with SQLAlchemy + Psycopg and pgvector
 - Auth boundary: Supabase Auth + backend JWT verification and owner-scoped processing
 - Retrieval: BM25, pgvector semantic search, and hybrid RRF over owner-authorized chunks
-- Generation: separate answer, hierarchical summarization, and fine-print extraction services using the configured chat model
-- Evidence: summary citations and extracted clause quotations are validated against stored, owner-scoped chunks
+- Generation: separate answer, conversational QA, hierarchical summarization, and fine-print extraction services using the configured chat model
+- Evidence: answer citations, summary references, and extracted clause quotations are validated against owner-scoped chunks
+- Conversations: owner/document-scoped conversations and user/assistant messages are persisted in PostgreSQL
 
 See the architecture, API, and database documents under `docs/`.
 
@@ -104,6 +106,7 @@ The app exposes:
 - `POST /api/v1/documents/{document_id}/answer` for grounded document questions
 - `POST /api/v1/documents/{document_id}/summary` for hierarchical document summarization
 - `POST /api/v1/documents/{document_id}/extract` for evidence-backed clause extraction
+- `POST /api/v1/chat/ask` for persistent conversational document Q&A with abstention and citations
 - Swagger UI at `http://127.0.0.1:8000/docs`
 ## Supabase and database setup
 
@@ -136,13 +139,16 @@ SUMMARIZATION_MAX_TOKENS=4096
 SUMMARIZATION_MAP_MAX_CHARS=12000
 SUMMARIZATION_REDUCE_MAX_CHARS=12000
 SUMMARIZATION_MAX_REDUCTION_LEVELS=4
+CHAT_RETRIEVAL_TOP_K=10
+CHAT_EVIDENCE_TOP_K=5
+CHAT_HISTORY_MESSAGE_LIMIT=10
 ```
 
-Clause extraction uses the same `ANSWER_API_KEY` and `ANSWER_MODEL` as answer generation and summarization. It reuses `SUMMARIZATION_MAP_MAX_CHARS` to bound model input groups and `SUMMARIZATION_MAX_TOKENS` for output; no extraction-specific environment variables are required.
+Conversational Q&A, clause extraction, summaries, and single-turn answers use the configured `ANSWER_API_KEY` and `ANSWER_MODEL`. Chat defaults to retrieving 10 fused results, sending up to 5 evidence chunks to the model, and including 10 recent messages for follow-up context. For hybrid retrieval, the current RRF retriever fetches up to 20 candidates from each component before fusion.
 
 Note: modern Supabase projects normally use JWKS/RS256 verification and do not require `SUPABASE_JWT_SECRET`. The service-role key must never be exposed to the browser. The frontend should only use non-sensitive client-facing configuration.
 
-Keep `OPENROUTER_API_KEY` in the backend environment only. Processing sends extracted document text to the selected OpenRouter embedding model. Document Q&A uses `OPENROUTER_API_KEY` for query embeddings and `ANSWER_API_KEY` for the generated answer. Document summarization and clause extraction use `ANSWER_API_KEY` only.
+Keep `OPENROUTER_API_KEY` in the backend environment only. Processing sends extracted document text to the selected OpenRouter embedding model. Document search and Q&A use `OPENROUTER_API_KEY` for query embeddings and `ANSWER_API_KEY` for generated answers. Document summarization and clause extraction use `ANSWER_API_KEY` only.
 
 ## Frontend setup
 
@@ -201,7 +207,7 @@ npm test -- --run
 - The backend must verify Supabase-issued JWTs before trusting a user identity.
 - Database ownership and RLS policies are designed to prevent cross-user access when requests run under a user-scoped role.
 - A privileged database role can bypass RLS; therefore the backend must still enforce ownership-aware service logic when using privileged credentials.
-- Protected upload, processing, search, answer, summary, and extraction requests verify Supabase JWTs and derive ownership from the verified `sub` claim.
+- Protected upload, processing, search, answer, summary, extraction, and chat requests verify Supabase JWTs and derive ownership from the verified `sub` claim.
 - Direct SQL uses a privileged database connection, so repository operations explicitly scope document access by both document ID and authenticated owner ID rather than relying only on RLS.
 
 ## API documentation
@@ -212,6 +218,7 @@ npm test -- --run
 - Day 4 chunking and embeddings: `docs/day4-chunking-embeddings.md`
 - Day 5 retrieval evaluation: `docs/day5-retrieval-eval.md`
 - Day 7 fine-print and clause extraction: `docs/day7-clause-extraction.md`
+- Day 8 conversational document Q&A: `docs/day8-conversational-qa.md`
 - Troubleshooting history: `docs/issues-and-discoveries.md`
 - Decisions: `docs/decisions.md`
 - Health endpoint contract: `GET /api/v1/health`
@@ -220,4 +227,4 @@ npm test -- --run
 
 ## Future phases
 
-Advanced reranking, a full authentication UI/session flow, and production deployment and monitoring remain future work. Scanned-document OCR is not implemented; documents without extractable text cannot currently be processed.
+Advanced reranking, a full authentication UI/session flow, the document workspace/evidence UI, evaluation, and production deployment and monitoring remain future work. Scanned-document OCR is not implemented; documents without extractable text cannot currently be processed.

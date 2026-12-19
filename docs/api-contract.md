@@ -114,9 +114,53 @@ Planned. This endpoint will fetch a document record and its current metadata.
 
 ### POST /api/v1/documents/{document_id}/chat
 
-Planned. The current grounded question endpoint is `POST /api/v1/documents/{document_id}/answer`.
+Not implemented. Use `POST /api/v1/chat/ask` for persistent conversational Q&A, or `POST /api/v1/documents/{document_id}/answer` for a single-turn answer.
 
-## Implemented document analysis endpoints
+## Implemented chat and document analysis endpoints
+
+### POST /api/v1/chat/ask
+
+Purpose: answer a question about an authenticated user's document, resolve follow-up references from recent conversation history, retrieve document evidence, and persist the user/assistant exchange.
+
+Required auth: Bearer token verified by the Supabase JWT boundary. `document_id` and any supplied `conversation_id` must belong to the authenticated user and the same document. If `conversation_id` is omitted or `null`, the API creates a conversation after answer generation succeeds.
+
+Request:
+
+```json
+{
+  "document_id": "8d68f59b-2eb6-4269-836e-024a4d6f4c67",
+  "conversation_id": null,
+  "question": "What is the notice period?",
+  "retrieval_mode": "hybrid"
+}
+```
+
+`retrieval_mode` is optional and defaults to `hybrid`; supported values are `bm25`, `semantic`, and `hybrid`. For follow-ups, send the `conversation_id` returned by the prior response. The resolved standalone question is used for retrieval and passed alongside the original question during answer generation, so history clarifies intent without becoming evidence.
+
+Successful response:
+
+```json
+{
+  "answer": "The tenant must give thirty days' written notice.",
+  "citations": [
+    {
+      "chunk_id": "<chunk-id>",
+      "page_number": 4,
+      "section_title": "Termination",
+      "quote": "The tenant must give thirty days' written notice."
+    }
+  ],
+  "insufficient_evidence": false,
+  "conversation_id": "<conversation-id>",
+  "message_id": "<assistant-message-id>"
+}
+```
+
+The service uses at most the configured recent-message limit as context; history helps resolve follow-ups but is never treated as document evidence. It retrieves the configured number of candidates and sends only the configured evidence limit to the model. Citation chunk IDs and exact quotations are validated against those retrieved chunks, while page and section values come from stored metadata. An invalid citation triggers one bounded correction request; if evidence is missing, the model abstains, citations remain missing, or the correction is still invalid, the API returns the insufficient-evidence response.
+
+After generation, the user message and assistant response (including validated citations in `messages.evidence`) are saved together in one database transaction. A failed provider call does not persist a user or assistant message. The response `message_id` identifies the persisted assistant message.
+
+Expected failures include `401` for missing/invalid authentication, `404` for an unowned document or conversation, `400` when the document is not ready, and `503` when embedding retrieval or answer generation is unavailable.
 
 ### POST /api/v1/documents/{document_id}/summary
 

@@ -1,32 +1,26 @@
-# React + TypeScript + Vite
+# Document Intelligence frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+The React/Vite application provides Supabase password sign-in, a document dashboard, PDF/DOCX upload and processing, and an owner-scoped document workspace. The backend remains responsible for authorization, storage access, parsing, and analysis.
 
-Currently, two official plugins are available:
+## Local setup
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_API_BASE_URL`. The API URL defaults to `http://127.0.0.1:8000`. These are browser-visible configuration values; never put a Supabase service-role key or model-provider key in the frontend.
+2. Ensure the backend is running and configured with its Supabase and model-provider settings.
+3. From this directory, install dependencies and start Vite:
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```powershell
+npm install
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Sign in with an existing Supabase Auth account. Account registration and password recovery are not implemented.
+
+## Validation
+
+```powershell
+npm test -- --run
+npm run lint
+npm run build
+```
+
+Dashboard and workspace operations use the authenticated user's bearer token. Upload success only confirms the source file was uploaded; processing may still be pending or fail, and the workspace exposes analysis actions only when the backend reports `ready`. See [the API contract](../docs/api-contract.md) for routes and response shapes.

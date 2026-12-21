@@ -1,98 +1,145 @@
 import { useCallback, useEffect, useState } from 'react'
 import './App.css'
-
-type HealthResponse = {
-  status: string
-  service: string
-}
-
-const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8000'
-const API_BASE_URL =
-  (import.meta.env.VITE_API_BASE_URL ?? DEFAULT_API_BASE_URL).replace(/\/$/, '')
-const API_HEALTH_URL = new URL('/api/v1/health', `${API_BASE_URL}/`).toString()
+import AppLayout from './components/AppLayout'
+import LoginPage from './components/LoginPage'
+import Dashboard from './pages/Dashboard'
+import DocumentWorkspace from './pages/DocumentWorkspace'
+import {
+  clearSavedSession,
+  restoreSession,
+  signIn,
+  signOut,
+  type AuthSession,
+} from './services/auth'
 
 function App() {
-  const [health, setHealth] = useState<HealthResponse | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
-  const [isRetrying, setIsRetrying] = useState(false)
+  const [session, setSession] = useState<AuthSession | null>(null)
+  const [isRestoring, setIsRestoring] = useState(true)
+  const [authMessage, setAuthMessage] = useState<string | null>(null)
+  const [path, setPath] = useState(window.location.pathname)
 
-  const fetchHealthStatus = useCallback(async () => {
-    setIsLoading(true)
-    setIsRetrying(true)
-    setError(null)
-
-    try {
-      const response = await fetch(API_HEALTH_URL, {
-        headers: {
-          Accept: 'application/json',
-        },
+  useEffect(() => {
+    let active = true
+    void restoreSession()
+      .then((savedSession) => {
+        if (active) setSession(savedSession)
       })
-
-      if (!response.ok) {
-        throw new Error(`Request failed with status ${response.status}`)
-      }
-
-      const payload = (await response.json()) as HealthResponse
-      setHealth(payload)
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Backend unavailable'
-      setError(message)
-      setHealth(null)
-    } finally {
-      window.setTimeout(() => {
-        setIsRetrying(false)
-        setIsLoading(false)
-      }, 150)
+      .catch((error: unknown) => {
+        if (active) {
+          setAuthMessage(
+            error instanceof Error ? error.message : 'Could not restore your session.',
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setIsRestoring(false)
+      })
+    return () => {
+      active = false
     }
   }, [])
 
   useEffect(() => {
-    void fetchHealthStatus()
-  }, [fetchHealthStatus])
+    const handlePopState = () => setPath(window.location.pathname)
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  const navigate = useCallback((destination: string) => {
+    window.history.pushState(null, '', destination)
+    setPath(window.location.pathname)
+  }, [])
+
+  const handleLogin = useCallback(async (email: string, password: string) => {
+    const authenticatedSession = await signIn(email, password)
+    setSession(authenticatedSession)
+    setAuthMessage(null)
+    navigate('/')
+  }, [navigate])
+
+  const handleLogout = useCallback(async () => {
+    if (!session) return
+    try {
+      await signOut(session)
+    } catch (error) {
+      setAuthMessage(
+        error instanceof Error ? error.message : 'Could not complete sign out.',
+      )
+    } finally {
+      setSession(null)
+      navigate('/')
+    }
+  }, [navigate, session])
+
+  const handleUnauthorized = useCallback(() => {
+    clearSavedSession()
+    setSession(null)
+    setAuthMessage('Your session expired. Sign in again to continue.')
+    navigate('/')
+  }, [navigate])
+
+  if (isRestoring) {
+    return (
+      <main className="session-loading" aria-live="polite">
+        <span className="brand-mark">D</span>
+        <p>Restoring your secure workspace...</p>
+      </main>
+    )
+  }
+
+  if (!session) {
+    return <LoginPage onLogin={handleLogin} initialMessage={authMessage} />
+  }
+
+  const documentRoute = path.match(/^\/documents\/([^/]+)\/?$/)
+  const isSettingsRoute = path === '/settings'
+  const content = isSettingsRoute ? (
+    <section className="settings-page">
+      <p className="eyebrow">PREFERENCES</p>
+      <h1>Settings</h1>
+      <p>Workspace and connection settings are managed by your administrator.</p>
+      <div className="settings-account">
+        <span className="settings-avatar">{session.email.slice(0, 1).toUpperCase() || 'U'}</span>
+        <div>
+          <strong>Signed in</strong>
+          <span>{session.email}</span>
+        </div>
+      </div>
+    </section>
+  ) : documentRoute ? (
+    <DocumentWorkspace
+      accessToken={session.accessToken}
+      documentId={decodeURIComponent(documentRoute[1])}
+      onUnauthorized={handleUnauthorized}
+      onBack={() => navigate('/')}
+    />
+  ) : (
+    <Dashboard
+      accessToken={session.accessToken}
+      onUnauthorized={handleUnauthorized}
+      onOpenDocument={(documentId) => navigate(`/documents/${encodeURIComponent(documentId)}`)}
+      view={path === '/documents' ? 'documents' : 'dashboard'}
+      onNavigateToDashboard={() => navigate('/')}
+    />
+  )
 
   return (
-    <main className="app-shell">
-      <section className="hero-panel">
-        <span className={`status-badge ${error ? 'error' : 'ok'}`}>
-          {error ? 'Offline' : health ? 'Online' : 'Checking backend'}
-        </span>
-        <h1>Document Intelligence API</h1>
-        <p className="subtitle">
-          A foundation for secure document intake, summarization, fine-print extraction,
-          and grounded Q&amp;A workflows.
-        </p>
-        <ul className="feature-list">
-          <li>Document upload and validation (planned)</li>
-          <li>Summarization and legal analysis (planned)</li>
-          <li>Fine-print extraction and findings review (planned)</li>
-          <li>Cited Q&amp;A over document evidence (planned)</li>
-        </ul>
-      </section>
-
-      <section className="status-panel" aria-live="polite">
-        <h2>Connection status</h2>
-
-        {isLoading && !error && !health && <p>Loading backend status...</p>}
-        {isRetrying && <p>Retrying...</p>}
-
-        {error ? (
-          <div className="alert error-alert" role="alert">
-            <span>Backend unavailable</span>
-            <span>{error}</span>
-          </div>
-        ) : health ? (
-          <div className="result success-result">
-            <p>Status: {health.status}</p>
-            <p>Service: {health.service}</p>
-          </div>
-        ) : null}
-
-        <button type="button" onClick={() => void fetchHealthStatus()}>
-          Retry
-        </button>
-      </section>
-    </main>
+    <AppLayout
+      email={session.email}
+      currentPath={path}
+      onNavigate={navigate}
+      onLogout={() => void handleLogout()}
+    >
+      {content}
+      {authMessage && (
+        <div className="global-notice" role="status">
+          {authMessage}
+          <button type="button" onClick={() => setAuthMessage(null)} aria-label="Dismiss message">
+            ×
+          </button>
+        </div>
+      )}
+    </AppLayout>
   )
 }
 

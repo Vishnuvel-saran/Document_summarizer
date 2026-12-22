@@ -228,6 +228,7 @@ Each finding must contain category, title, clause_text, explanation, and chunk_i
                 ],
                 max_tokens=self.max_output_tokens,
                 reasoning_effort="none",
+                json_mode=True,
             )
         except AnswerClientError as exc:
             logger.warning("Clause extraction provider request failed")
@@ -260,10 +261,29 @@ Each finding must contain category, title, clause_text, explanation, and chunk_i
                 except ValidationError:
                     continue
 
-            failure_kind = "schema" if isinstance(exc, ValidationError) else "JSON"
+            if isinstance(exc, ValidationError):
+                failure_kind = "schema"
+                validation_details = [
+                    "{}:{}".format(
+                        ".".join(str(part) for part in error["loc"]),
+                        error["type"],
+                    )
+                    for error in exc.errors(
+                        include_url=False,
+                        include_context=False,
+                        include_input=False,
+                    )[:5]
+                ]
+            else:
+                failure_kind = "JSON"
+                validation_details = [
+                    f"line:{exc.lineno}:column:{exc.colno}"
+                ]
             logger.warning(
-                "Clause extraction provider returned malformed structured output (%s)",
+                "Clause extraction provider returned malformed structured output "
+                "(%s; %s)",
                 failure_kind,
+                ", ".join(validation_details),
             )
             raise MalformedStructuredOutputError(
                 "The clause extraction provider returned malformed structured output."

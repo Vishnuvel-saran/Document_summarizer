@@ -156,3 +156,63 @@ def test_recent_messages_returns_none_for_unowned_conversation() -> None:
 
     assert history is None
     assert len(session.calls) == 1
+
+
+def test_latest_conversation_history_returns_messages_in_source_order() -> None:
+    conversation_id = uuid4()
+    session = FakeSession(
+        [
+            FakeResult(first={"id": conversation_id}),
+            FakeResult(
+                rows=[
+                    {
+                        "id": uuid4(),
+                        "role": "assistant",
+                        "content": "Thirty days.",
+                        "evidence": [
+                            {
+                                "chunk_id": "chunk-1",
+                                "page_number": 4,
+                                "section_title": "Termination",
+                                "quote": "Thirty days' written notice.",
+                            }
+                        ],
+                        "created_at": "2026-12-22T10:01:00Z",
+                    },
+                    {
+                        "id": uuid4(),
+                        "role": "user",
+                        "content": "What is the notice period?",
+                        "evidence": [],
+                        "created_at": "2026-12-22T10:00:00Z",
+                    },
+                ]
+            ),
+        ]
+    )
+    repository = ConversationRepository(lambda: session)
+
+    history = repository.get_latest_conversation_history(
+        str(uuid4()), str(uuid4())
+    )
+
+    assert history is not None
+    assert history["conversation_id"] == str(conversation_id)
+    assert [message["role"] for message in history["messages"]] == [
+        "user",
+        "assistant",
+    ]
+    assert history["messages"][1]["evidence"][0]["chunk_id"] == "chunk-1"
+    assert len(session.calls) == 2
+    assert "ORDER BY updated_at DESC" in session.calls[0][0]
+    assert session.calls[1][1]["limit"] == 100
+
+
+def test_latest_conversation_history_returns_none_when_no_conversation_exists() -> None:
+    session = FakeSession([FakeResult(first=None)])
+    repository = ConversationRepository(lambda: session)
+
+    assert repository.get_latest_conversation_history(
+        str(uuid4()), str(uuid4())
+    ) is None
+    assert len(session.calls) == 1

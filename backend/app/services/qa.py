@@ -263,6 +263,7 @@ class ConversationQAService:
                         {"role": "user", "content": payload},
                     ],
                     reasoning_effort="none",
+                    json_mode=True,
                 )
             except AnswerClientError as exc:
                 logger.warning("Chat %s provider request failed", stage)

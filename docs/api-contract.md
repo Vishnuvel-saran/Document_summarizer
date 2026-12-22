@@ -102,21 +102,99 @@ Expected failures include `404` when the document is not owned by the caller, `5
 
 ## Planned endpoints
 
-The following endpoints are intentionally planned for later phases and are not implemented here.
-
-### GET /api/v1/documents
-
-Planned. This endpoint will list documents available to the current user or service context.
-
-### GET /api/v1/documents/{document_id}
-
-Planned. This endpoint will fetch a document record and its current metadata.
-
 ### POST /api/v1/documents/{document_id}/chat
 
 Not implemented. Use `POST /api/v1/chat/ask` for persistent conversational Q&A, or `POST /api/v1/documents/{document_id}/answer` for a single-turn answer.
 
-## Implemented chat and document analysis endpoints
+## Implemented document, chat, and analysis endpoints
+
+### GET /api/v1/documents
+
+Purpose: list documents owned by the authenticated user, newest first. The response includes document ID, filename, file type, processing status, created/updated timestamps, and a safe processing error code when available. It never includes the private Storage object path.
+
+Required auth: Bearer token verified by the Supabase JWT boundary. Ownership is derived from the verified token subject.
+
+Successful response:
+
+```json
+{
+  "documents": [
+    {
+      "id": "8d68f59b-2eb6-4269-836e-024a4d6f4c67",
+      "filename": "agreement.pdf",
+      "file_type": "pdf",
+      "status": "ready",
+      "created_at": "2026-12-20T12:00:00Z",
+      "updated_at": "2026-12-20T12:01:00Z",
+      "processing_error": null
+    }
+  ]
+}
+```
+
+### GET /api/v1/documents/{document_id}
+
+Purpose: return the authenticated user's document metadata and current processing status. An unowned or unknown document returns `404`.
+
+The response fields are the same as one item from `GET /api/v1/documents`. Storage paths and source file bytes are not returned.
+
+### DELETE /api/v1/documents/{document_id}
+
+Purpose: permanently delete a document owned by the authenticated user, its private Storage object, and database records that cascade from the document (including chunks and conversations).
+
+Required auth: Bearer token verified by the Supabase JWT boundary. An unowned or unknown document returns `404`. The backend removes the private Storage object before deleting the owner-scoped database record. If Storage deletion fails, the API returns `503` and keeps the database record.
+
+Successful response: `204 No Content`.
+
+### GET /api/v1/documents/{document_id}/chunks/{chunk_id}
+
+Purpose: return the original stored text and provenance for one chunk, for opening a cited source in the evidence viewer.
+
+Required auth: Bearer token. Both the document and chunk must belong to the authenticated user and the chunk must belong to the requested document; unknown and unauthorized references return `404`.
+
+Successful response:
+
+```json
+{
+  "chunk_id": "<chunk-id>",
+  "document_id": "<document-id>",
+  "content": "The original stored chunk text...",
+  "page_number": 4,
+  "page_start": 4,
+  "page_end": 4,
+  "section_title": "Termination"
+}
+```
+
+### GET /api/v1/documents/{document_id}/chat
+
+Purpose: restore the most recently updated conversation for an owned document, including persisted assistant evidence citations. This endpoint does not call the model.
+
+Required auth: Bearer token. An unowned document returns `404`. If no conversation exists, the endpoint returns `{"conversation_id":null,"messages":[]}`. The response includes at most the latest 100 messages in chronological order.
+
+Successful response:
+
+```json
+{
+  "conversation_id": "<conversation-id>",
+  "messages": [
+    {
+      "id": "<message-id>",
+      "role": "assistant",
+      "content": "The tenant must give thirty days' written notice.",
+      "evidence": [
+        {
+          "chunk_id": "<chunk-id>",
+          "page_number": 4,
+          "section_title": "Termination",
+          "quote": "thirty days' written notice"
+        }
+      ],
+      "created_at": "2026-12-22T10:01:00Z"
+    }
+  ]
+}
+```
 
 ### POST /api/v1/chat/ask
 
@@ -158,13 +236,13 @@ Successful response:
 
 The service uses at most the configured recent-message limit as context; history helps resolve follow-ups but is never treated as document evidence. It retrieves the configured number of candidates and sends only the configured evidence limit to the model. Citation chunk IDs and exact quotations are validated against those retrieved chunks, while page and section values come from stored metadata. An invalid citation triggers one bounded correction request; if evidence is missing, the model abstains, citations remain missing, or the correction is still invalid, the API returns the insufficient-evidence response.
 
-After generation, the user message and assistant response (including validated citations in `messages.evidence`) are saved together in one database transaction. A failed provider call does not persist a user or assistant message. The response `message_id` identifies the persisted assistant message.
+After generation, the user message and assistant response (including validated citations in `messages.evidence`) are saved together in one database transaction. A failed provider call does not persist a user or assistant message. The response `message_id` identifies the persisted assistant message. The workspace restores the latest conversation through `GET /api/v1/documents/{document_id}/chat`.
 
 Expected failures include `401` for missing/invalid authentication, `404` for an unowned document or conversation, `400` when the document is not ready, and `503` when embedding retrieval or answer generation is unavailable.
 
 ### POST /api/v1/documents/{document_id}/summary
 
-Purpose: generate a transient, owner-scoped hierarchical summary over all ordered chunks of a ready document. The request style is `concise` or `detailed`; summaries are not persisted.
+Purpose: generate an owner-scoped hierarchical summary over all ordered chunks of a ready document. The request style is `concise` or `detailed`. Successful responses are cached by document processing fingerprint and style; reprocessing the document invalidates the previous cache.
 
 ```json
 {"style":"concise"}
@@ -188,7 +266,7 @@ The backend validates every model-returned chunk ID against the authenticated ow
 
 ### POST /api/v1/documents/{document_id}/extract
 
-Purpose: return transient, structured clause findings for an authenticated user's document. The response includes the category, exact source quotation, plain-language explanation, server-classified importance, source chunk ID, and page number from stored chunk metadata.
+Purpose: return structured clause findings for an authenticated user's document. The response includes the category, exact source quotation, plain-language explanation, server-classified importance, source chunk ID, and page number from stored chunk metadata. Successful responses are cached by document processing fingerprint; reprocessing the document invalidates the previous cache.
 
 Request body: none.
 
@@ -217,6 +295,6 @@ Only evidence-backed findings are returned. The backend verifies each referenced
 
 ### GET /api/v1/documents/{document_id}/findings
 
-Not implemented. Use `POST /api/v1/documents/{document_id}/extract` for the current transient clause findings.
+Not implemented. Use `POST /api/v1/documents/{document_id}/extract` for the current cached clause findings.
 
-Document-specific authorization will be enforced by the backend when these endpoints are implemented. The frontend will not be trusted to enforce document access restrictions.
+The frontend is not an authorization boundary; any future endpoint must enforce document ownership in the backend.

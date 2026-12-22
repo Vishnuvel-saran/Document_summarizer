@@ -4,12 +4,14 @@ The application separates the browser UI from the trusted FastAPI service. The b
 
 ## Application components
 
-- **Frontend:** React, Vite, and TypeScript. The current UI reports backend health; protected document workflows are exposed by the API.
+- **Frontend:** React, Vite, and TypeScript. Supabase Auth provides password sign-in and session refresh; the responsive dashboard and document workspace use a token-bearing API client.
 - **API:** FastAPI routes versioned under `/api/v1`, with Pydantic request/response contracts and centralized error handling.
 - **Authentication and authorization:** Supabase-issued JWT verification. Protected routes derive the user ID from the verified token and repositories scope document queries by both document and owner IDs.
-- **Persistence:** Supabase PostgreSQL via SQLAlchemy and Psycopg. Documents, ordered chunks, source metadata, embeddings, conversations, and messages are persisted; summaries and extracted clauses are transient responses.
+- **Persistence:** Supabase PostgreSQL via SQLAlchemy and Psycopg. Documents, ordered chunks, source metadata, embeddings, conversations, messages, and successful summary/extraction responses are persisted.
 - **Storage:** Original PDFs and DOCX files are stored in the private Supabase Storage bucket and accessed server-side.
 - **Models:** OpenRouter-compatible embedding and chat APIs are called from the backend. Provider keys are not exposed to the browser.
+
+The dashboard lists the authenticated user's documents, uploads PDF/DOCX files, and starts processing. Upload completion is distinct from processing completion: analysis actions remain unavailable until the document status is `ready`. Document routes use lightweight browser-history navigation; backend ownership checks remain authoritative.
 
 ## Ingestion and persistence
 
@@ -35,7 +37,9 @@ The answer model returns structured output with citations containing chunk IDs a
 
 Summarization and clause extraction are independent of top-k search. Each loads the owner's ordered document chunks and groups them into bounded model inputs using configured character limits.
 
-The summary service performs map/reduction stages and validates source chunk IDs before returning transient findings. The extraction service identifies supported conditions, obligations, restrictions, exceptions, financial terms, deadlines, penalties, and liability clauses. It validates each model-referenced chunk against the authorized source set and requires the quoted clause text to occur verbatim in that chunk. Page numbers come from stored chunk metadata, not model output. Importance is classified by backend rules rather than accepted from the model. Extraction output is transient and does not create a findings table.
+The summary service performs map/reduction stages and validates source chunk IDs before returning findings. The extraction service identifies supported conditions, obligations, restrictions, exceptions, financial terms, deadlines, penalties, and liability clauses. It validates each model-referenced chunk against the authorized source set and requires the quoted clause text to occur verbatim in that chunk. Page numbers come from stored chunk metadata, not model output. Importance is classified by backend rules rather than accepted from the model.
+
+Successful summary and extraction responses are cached in `document_analysis_cache`, keyed by document, analysis type, style/version, and the current processing fingerprint. Reopening a document reuses its last successful results without another model call. Reprocessing changes the fingerprint, so the next request regenerates and replaces the cache. Deleting a document cascades to its cached analysis.
 
 Answer generation, summarization, and extraction use the configured chat model through `ANSWER_API_KEY`. Embeddings use the separately configured embedding model and `OPENROUTER_API_KEY`. Extraction shares the summarization input-character and output-token settings; it does not use embeddings to generate clauses.
 
@@ -45,7 +49,7 @@ Answer generation, summarization, and extraction use the configured chat model t
 - The backend validates model output and evidence before returning it; fabricated chunk references and non-matching clause quotations are rejected.
 - Source document text is sent to the configured model provider when answer, summary, or extraction operations are run. Provider credentials remain server-side.
 - No legal advice or enforceability assessment is provided. Importance describes practical review significance only.
-- Scanned-document OCR, advanced reranking, a full authentication UI/session flow, and production deployment/monitoring are not implemented.
+- Scanned-document OCR, advanced reranking, account registration/password recovery, and production deployment/monitoring are not implemented.
 - DOCX physical page locations may be unavailable because the parser cannot infer reliable page layout; stored page metadata may therefore be null.
 
 ## End-to-end flow

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -34,3 +36,16 @@ class ChatAskResponse(BaseModel):
     insufficient_evidence: bool
     conversation_id: str
     message_id: str
+
+
+class PersistedChatMessage(BaseModel):
+    id: str
+    role: Literal["user", "assistant"]
+    content: str
+    evidence: list[ChatCitation] = Field(default_factory=list)
+    created_at: datetime
+
+
+class ConversationHistoryResponse(BaseModel):
+    conversation_id: str | None = None
+    messages: list[PersistedChatMessage] = Field(default_factory=list)

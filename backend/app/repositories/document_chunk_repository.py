@@ -41,7 +41,8 @@ class DocumentChunkRepository:
                     text(
                         """
                     SELECT id, user_id, filename, file_type, storage_path, status,
-                           processing_fingerprint, embedding_model
+                           processing_fingerprint, embedding_model, created_at,
+                           updated_at, processing_error
                     FROM public.documents
                     WHERE id = :document_id AND user_id = :user_id
                     """
@@ -52,6 +53,40 @@ class DocumentChunkRepository:
                 .first()
             )
             return dict(row) if row else None
+
+    def list_owned_documents(self, user_id: str) -> list[dict[str, Any]]:
+        with self._session_factory() as connection:
+            rows = (
+                connection.execute(
+                    text(
+                        """
+                        SELECT id, filename, file_type, status, created_at,
+                               updated_at, processing_error
+                        FROM public.documents
+                        WHERE user_id = :user_id
+                        ORDER BY created_at DESC, id DESC
+                        """
+                    ),
+                    {"user_id": user_id},
+                )
+                .mappings()
+                .all()
+            )
+            return [dict(row) for row in rows]
+
+    def delete_owned_document(self, document_id: str, user_id: str) -> bool:
+        with self._session_factory() as connection:
+            result = connection.execute(
+                text(
+                    """
+                    DELETE FROM public.documents
+                    WHERE id = :document_id AND user_id = :user_id
+                    RETURNING id
+                    """
+                ),
+                {"document_id": document_id, "user_id": user_id},
+            )
+            return result.first() is not None
 
     def mark_processing(self, document_id: str, user_id: str) -> None:
         with self._session_factory() as connection:
@@ -330,3 +365,36 @@ class DocumentChunkRepository:
                 .all()
             )
             return [dict(row) for row in rows]
+
+    def get_owned_chunk(
+        self, document_id: str, chunk_id: str, user_id: str
+    ) -> dict[str, Any] | None:
+        with self._session_factory() as connection:
+            row = (
+                connection.execute(
+                    text(
+                        """
+                        SELECT c.id, c.document_id, c.content, c.page_number,
+                               c.page_start, c.page_end, c.section_title
+                        FROM public.document_chunks c
+                        JOIN public.documents d ON d.id = c.document_id
+                        WHERE c.document_id = :document_id
+                          AND c.id = :chunk_id
+                          AND d.user_id = :user_id
+                        """
+                    ),
+                    {
+                        "document_id": document_id,
+                        "chunk_id": chunk_id,
+                        "user_id": user_id,
+                    },
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                return None
+            result = dict(row)
+            result["id"] = str(result["id"])
+            result["document_id"] = str(result["document_id"])
+            return result

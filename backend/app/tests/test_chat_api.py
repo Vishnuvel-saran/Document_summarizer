@@ -119,6 +119,75 @@ def test_chat_ask_requires_authentication() -> None:
     assert response.status_code == 401
 
 
+def test_get_document_chat_returns_latest_persisted_messages() -> None:
+    document_id = str(uuid4())
+    conversation_id = str(uuid4())
+    message_id = str(uuid4())
+    document_repository, conversations, _ = _overrides(document_id)
+    conversations.get_latest_conversation_history.return_value = {
+        "conversation_id": conversation_id,
+        "messages": [
+            {
+                "id": message_id,
+                "role": "assistant",
+                "content": "Thirty days.",
+                "evidence": [
+                    {
+                        "chunk_id": "chunk-1",
+                        "page_number": 4,
+                        "section_title": "Termination",
+                        "quote": "Thirty days' written notice.",
+                    }
+                ],
+                "created_at": "2026-12-22T10:01:00Z",
+            }
+        ],
+    }
+    try:
+        response = client.get(f"/api/v1/documents/{document_id}/chat")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["conversation_id"] == conversation_id
+    assert response.json()["messages"][0]["id"] == message_id
+    assert response.json()["messages"][0]["evidence"][0]["quote"] == (
+        "Thirty days' written notice."
+    )
+    conversations.get_latest_conversation_history.assert_called_once_with(
+        document_id, "user-123"
+    )
+    document_repository.get_owned_document.assert_called_once_with(
+        document_id, "user-123"
+    )
+
+
+def test_get_document_chat_returns_empty_for_owned_document_without_history() -> None:
+    document_id = str(uuid4())
+    _, conversations, _ = _overrides(document_id)
+    conversations.get_latest_conversation_history.return_value = None
+    try:
+        response = client.get(f"/api/v1/documents/{document_id}/chat")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json() == {"conversation_id": None, "messages": []}
+
+
+def test_get_document_chat_hides_unowned_document() -> None:
+    document_id = str(uuid4())
+    document_repository, conversations, _ = _overrides(document_id)
+    document_repository.get_owned_document.return_value = None
+    try:
+        response = client.get(f"/api/v1/documents/{document_id}/chat")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 404
+    conversations.get_latest_conversation_history.assert_not_called()
+
+
 def test_chat_ask_hides_unowned_document() -> None:
     document_id = str(uuid4())
     repository, conversations, retrieval = _overrides(document_id)

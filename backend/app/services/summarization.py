@@ -111,7 +111,13 @@ class HierarchicalSummarizationService:
                 },
                 ensure_ascii=False,
             )
-            parsed = self._call_model(_MAP_SYSTEM_PROMPT, payload, _MapOutput, "map")
+            parsed = self._call_model(
+                _MAP_SYSTEM_PROMPT,
+                payload,
+                _MapOutput,
+                "map",
+                allowed_evidence_ids={item["chunk_id"] for item in group},
+            )
             for finding in parsed["findings"]:
                 finding["evidence_chunk_ids"] = self._validate_ids(
                     finding.get("evidence_chunk_ids", []), metadata_by_id, str(chunk["document_id"] if False else document_id)
@@ -170,66 +176,135 @@ class HierarchicalSummarizationService:
         user_payload: str,
         model_type: type[BaseModel],
         stage: str,
+        *,
+        allowed_evidence_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_payload}]
-        raw = ""
-        for attempt in range(2):
+        structured_retry_used = False
+        evidence_retry_used = False
+        for _ in range(3):
+            raw = ""
+            for request_attempt in range(2):
+                try:
+                    raw = self.client.complete(
+                        messages,
+                        max_tokens=self.max_output_tokens,
+                        reasoning_effort="none",
+                        json_mode=True,
+                    )
+                    break
+                except AnswerClientError as exc:
+                    if request_attempt == 1:
+                        logger.warning("Summarization %s-stage provider request failed", stage)
+                        raise SummarizationError("The answer provider request failed.") from exc
+
+            cleaned = raw.strip()
+            if cleaned.startswith("```"):
+                lines = cleaned.splitlines()
+                cleaned = "\n".join(lines[1:-1] if len(lines) > 2 else lines).strip()
+
+            if not cleaned.startswith("{"):
+                first = cleaned.find("{")
+                last = cleaned.rfind("}")
+                if first >= 0 and last > first:
+                    cleaned = cleaned[first:last + 1]
+
             try:
-                raw = self.client.complete(
-                    messages,
-                    max_tokens=self.max_output_tokens,
-                    reasoning_effort="none",
-                )
-                break
-            except AnswerClientError as exc:
-                if attempt == 1:
-                    logger.warning("Summarization %s-stage provider request failed", stage)
-                    raise SummarizationError("The answer provider request failed.") from exc
-        cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            lines = cleaned.splitlines()
-            cleaned = "\n".join(lines[1:-1] if len(lines) > 2 else lines).strip()
-
-        # Some OpenRouter-compatible models wrap JSON in prose or include it in
-        # a surrounding object-less response. Extract a single JSON object safely.
-        if not cleaned.startswith("{"):
-            first = cleaned.find("{")
-            last = cleaned.rfind("}")
-            if first >= 0 and last > first:
-                cleaned = cleaned[first:last + 1]
-
-        try:
-            parsed = model_type.model_validate_json(cleaned)
-            result = parsed.model_dump()
-            for finding in result.get("findings", []):
-                if not isinstance(finding, dict):
-                    continue
-                if "evidence_chunk_ids" not in finding and "chunk_ids" in finding:
-                    finding["evidence_chunk_ids"] = finding.pop("chunk_ids")
-                finding["evidence_chunk_ids"] = [
-                    str(chunk_id) for chunk_id in finding.get("evidence_chunk_ids", []) if str(chunk_id).strip()
-                ]
-                finding["text"] = str(finding.get("text") or "").strip()
-                if finding["category"] if "category" in finding else False:
-                    if finding["category"] not in {
-                        "main_point", "qualification", "exception", "date", "amount", "obligation", "risk", "other"
-                    }:
-                        finding["category"] = "other"
+                parsed = model_type.model_validate_json(cleaned)
+                result = parsed.model_dump()
+                for finding in result.get("findings", []):
+                    if not isinstance(finding, dict):
+                        continue
+                    if "evidence_chunk_ids" not in finding and "chunk_ids" in finding:
+                        finding["evidence_chunk_ids"] = finding.pop("chunk_ids")
+                    finding["evidence_chunk_ids"] = [
+                        str(chunk_id)
+                        for chunk_id in finding.get("evidence_chunk_ids", [])
+                        if str(chunk_id).strip()
+                    ]
+                    finding["text"] = str(finding.get("text") or "").strip()
+                    if finding["category"] if "category" in finding else False:
+                        if finding["category"] not in {
+                            "main_point",
+                            "qualification",
+                            "exception",
+                            "date",
+                            "amount",
+                            "obligation",
+                            "risk",
+                            "other",
+                        }:
+                            finding["category"] = "other"
+                    else:
+                        finding["category"] = "main_point"
+                    if not finding["text"]:
+                        raise SummarizationError(
+                            "The answer provider returned a blank finding."
+                        )
+                    if allowed_evidence_ids is not None and any(
+                        chunk_id not in allowed_evidence_ids
+                        for chunk_id in finding["evidence_chunk_ids"]
+                    ):
+                        if evidence_retry_used:
+                            logger.warning(
+                                "Summarization %s-stage provider returned evidence IDs "
+                                "outside the supplied chunks",
+                                stage,
+                            )
+                            raise EvidenceValidationError(
+                                "Model returned an unknown or unauthorized evidence chunk ID."
+                            )
+                        evidence_retry_used = True
+                        allowed_ids = ", ".join(sorted(allowed_evidence_ids))
+                        messages = [
+                            {
+                                "role": "system",
+                                "content": system_prompt
+                                + "\nYour previous response referenced a chunk that was not "
+                                "supplied. Use only these exact evidence_chunk_ids: "
+                                f"{allowed_ids}. Remove any finding you cannot support. "
+                                "Return exactly one valid JSON object matching the schema.",
+                            },
+                            {"role": "user", "content": user_payload},
+                        ]
+                        break
                 else:
-                    finding["category"] = "main_point"
-                if not finding["text"]:
-                    raise SummarizationError("The answer provider returned a blank finding.")
-            if model_type is _ReduceOutput:
-                if not str(result.get("executive_summary") or "").strip():
-                    raise SummarizationError("The answer provider returned an empty executive summary.")
-            if not isinstance(result.get("findings"), list):
-                raise SummarizationError("The answer provider returned an invalid findings list.")
-            return result
-        except SummarizationError:
-            raise
-        except (json.JSONDecodeError, ValidationError) as exc:
-            logger.warning("Summarization %s-stage provider returned malformed structured output", stage)
-            raise SummarizationError("The answer provider returned malformed structured output.") from exc
+                    if model_type is _ReduceOutput:
+                        if not str(result.get("executive_summary") or "").strip():
+                            raise SummarizationError(
+                                "The answer provider returned an empty executive summary."
+                            )
+                    if not isinstance(result.get("findings"), list):
+                        raise SummarizationError(
+                            "The answer provider returned an invalid findings list."
+                        )
+                    return result
+                continue
+            except SummarizationError:
+                raise
+            except (json.JSONDecodeError, ValidationError) as exc:
+                if not structured_retry_used:
+                    structured_retry_used = True
+                    messages = [
+                        {
+                            "role": "system",
+                            "content": system_prompt
+                            + "\nYour previous response did not match the required schema. "
+                            "Return exactly one valid JSON object matching the schema above, "
+                            "with no markdown or surrounding prose.",
+                        },
+                        {"role": "user", "content": user_payload},
+                    ]
+                    continue
+                logger.warning(
+                    "Summarization %s-stage provider returned malformed structured output",
+                    stage,
+                )
+                raise SummarizationError(
+                    "The answer provider returned malformed structured output."
+                ) from exc
+
+        raise SummarizationError("The answer provider returned malformed structured output.")
 
     def _validate_ids(
         self,
@@ -258,7 +333,17 @@ class HierarchicalSummarizationService:
             serialized = json.dumps(payload_items, ensure_ascii=False)
             if len(serialized) <= self.reduce_max_chars:
                 user_payload = json.dumps({"style": style, "intermediate_findings": payload_items}, ensure_ascii=False)
-                final = self._call_model(_REDUCE_SYSTEM_PROMPT, user_payload, _ReduceOutput, "reduce")
+                final = self._call_model(
+                    _REDUCE_SYSTEM_PROMPT,
+                    user_payload,
+                    _ReduceOutput,
+                    "reduce",
+                    allowed_evidence_ids={
+                        str(chunk_id)
+                        for item in payload_items
+                        for chunk_id in item.get("evidence_chunk_ids", [])
+                    },
+                )
                 return levels, final
             if levels >= self.max_reduction_levels:
                 raise SummarizationError("The intermediate findings exceed the configured reduction budget.")
@@ -280,7 +365,17 @@ class HierarchicalSummarizationService:
             next_items: list[dict[str, Any]] = []
             for group in groups:
                 user_payload = json.dumps({"style": style, "intermediate_findings": group}, ensure_ascii=False)
-                reduced = self._call_model(_REDUCE_SYSTEM_PROMPT, user_payload, _ReduceOutput, "reduce")
+                reduced = self._call_model(
+                    _REDUCE_SYSTEM_PROMPT,
+                    user_payload,
+                    _ReduceOutput,
+                    "reduce",
+                    allowed_evidence_ids={
+                        str(chunk_id)
+                        for item in group
+                        for chunk_id in item.get("evidence_chunk_ids", [])
+                    },
+                )
                 for finding in reduced["findings"]:
                     if finding.get("evidence_chunk_ids"):
                         next_items.append(finding)

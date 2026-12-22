@@ -237,6 +237,7 @@ def test_answer_client_allows_summary_specific_reasoning_and_token_budget() -> N
         [{"role": "user", "content": "Summarize"}],
         max_tokens=4096,
         reasoning_effort="none",
+        json_mode=True,
     ) == "Summary JSON."
 
     mock_openai.chat.completions.create.assert_called_once_with(
@@ -245,6 +246,7 @@ def test_answer_client_allows_summary_specific_reasoning_and_token_budget() -> N
         max_tokens=4096,
         temperature=0.2,
         extra_body={"reasoning": {"effort": "none"}},
+        response_format={"type": "json_object"},
     )
 
 

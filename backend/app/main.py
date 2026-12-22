@@ -17,6 +17,9 @@ from app.repositories.conversation_repository import (
     ConversationNotFoundError,
     ConversationRepository,
 )
+from app.repositories.document_analysis_cache_repository import (
+    DocumentAnalysisCacheRepository,
+)
 from app.repositories.document_chunk_repository import (
     DocumentChunkRepository,
     DocumentNotFoundError,
@@ -24,8 +27,17 @@ from app.repositories.document_chunk_repository import (
     EmbeddingModelMismatchError,
 )
 from app.schemas.db_health import DBHealthResponse
-from app.schemas.chat import ChatAskRequest, ChatAskResponse
+from app.schemas.chat import (
+    ChatAskRequest,
+    ChatAskResponse,
+    ConversationHistoryResponse,
+)
 from app.schemas.document_processing import DocumentProcessingResponse
+from app.schemas.document import (
+    DocumentEvidenceResponse,
+    DocumentListResponse,
+    DocumentRecord,
+)
 from app.schemas.document_upload import DocumentUploadResponse, ExtractionSummary
 from app.schemas.extraction import DocumentExtractionResponse
 from app.schemas.health import HealthResponse
@@ -135,6 +147,14 @@ def get_document_processing_service() -> DocumentProcessingService:
     )
 
 
+def get_storage_service() -> SupabaseStorageService:
+    return SupabaseStorageService()
+
+
+def get_document_analysis_cache_repository() -> DocumentAnalysisCacheRepository:
+    return DocumentAnalysisCacheRepository()
+
+
 def get_embedding_provider() -> OpenRouterEmbeddingProvider:
     """FastAPI dependency: builds and validates the embedding provider from settings.
 
@@ -170,6 +190,101 @@ def db_health() -> DBHealthResponse:
     if not db_module.is_database_available():
         raise HTTPException(status_code=503, detail="Database unavailable")
     return DBHealthResponse(status="ok", database="connected")
+
+
+@app.get(
+    f"{settings.api_v1_prefix}/documents",
+    response_model=DocumentListResponse,
+)
+def list_documents(
+    user: Annotated[dict, Depends(get_current_user)],
+    repository: Annotated[DocumentChunkRepository, Depends()],
+) -> DocumentListResponse:
+    owner_user_id = str(user.get("sub") or user.get("id") or "")
+    if not owner_user_id:
+        raise HTTPException(status_code=401, detail="Invalid authenticated user.")
+    records = repository.list_owned_documents(owner_user_id)
+    return DocumentListResponse(
+        documents=[DocumentRecord.model_validate(record) for record in records]
+    )
+
+
+@app.get(
+    f"{settings.api_v1_prefix}/documents/{{document_id}}",
+    response_model=DocumentRecord,
+)
+def get_document(
+    document_id: UUID,
+    user: Annotated[dict, Depends(get_current_user)],
+    repository: Annotated[DocumentChunkRepository, Depends()],
+) -> DocumentRecord:
+    owner_user_id = str(user.get("sub") or user.get("id") or "")
+    if not owner_user_id:
+        raise HTTPException(status_code=401, detail="Invalid authenticated user.")
+    record = repository.get_owned_document(str(document_id), owner_user_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return DocumentRecord.model_validate(record)
+
+
+@app.get(
+    f"{settings.api_v1_prefix}/documents/{{document_id}}/chunks/{{chunk_id}}",
+    response_model=DocumentEvidenceResponse,
+)
+def get_document_evidence(
+    document_id: UUID,
+    chunk_id: UUID,
+    user: Annotated[dict, Depends(get_current_user)],
+    repository: Annotated[DocumentChunkRepository, Depends()],
+) -> DocumentEvidenceResponse:
+    owner_user_id = str(user.get("sub") or user.get("id") or "")
+    if not owner_user_id:
+        raise HTTPException(status_code=401, detail="Invalid authenticated user.")
+    record = repository.get_owned_chunk(
+        str(document_id), str(chunk_id), owner_user_id
+    )
+    if record is None:
+        raise HTTPException(status_code=404, detail="Document evidence not found.")
+    return DocumentEvidenceResponse(
+        chunk_id=record["id"],
+        document_id=record["document_id"],
+        content=record["content"],
+        page_number=record.get("page_number"),
+        page_start=record.get("page_start"),
+        page_end=record.get("page_end"),
+        section_title=record.get("section_title"),
+    )
+
+
+@app.delete(
+    f"{settings.api_v1_prefix}/documents/{{document_id}}",
+    status_code=204,
+)
+def delete_document(
+    document_id: UUID,
+    user: Annotated[dict, Depends(get_current_user)],
+    repository: Annotated[DocumentChunkRepository, Depends()],
+    storage: Annotated[SupabaseStorageService, Depends(get_storage_service)],
+) -> None:
+    owner_user_id = str(user.get("sub") or user.get("id") or "")
+    if not owner_user_id:
+        raise HTTPException(status_code=401, detail="Invalid authenticated user.")
+
+    record = repository.get_owned_document(str(document_id), owner_user_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    try:
+        storage.delete_document(str(record["storage_path"]))
+    except Exception as exc:
+        logger.warning("Document storage deletion failed for document %s", document_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not delete the document from storage. No database records were removed.",
+        ) from exc
+
+    if not repository.delete_owned_document(str(document_id), owner_user_id):
+        raise HTTPException(status_code=404, detail="Document not found.")
 
 
 @app.post(
@@ -535,6 +650,30 @@ def ask_document_chat(
     )
 
 
+@app.get(
+    f"{settings.api_v1_prefix}/documents/{{document_id}}/chat",
+    response_model=ConversationHistoryResponse,
+)
+def get_document_chat_history(
+    document_id: UUID,
+    user: Annotated[dict, Depends(get_current_user)],
+    document_repository: Annotated[DocumentChunkRepository, Depends()],
+    conversation_repository: Annotated[ConversationRepository, Depends()],
+) -> ConversationHistoryResponse:
+    owner_user_id = str(user.get("sub") or user.get("id") or "")
+    if not owner_user_id:
+        raise HTTPException(status_code=401, detail="Invalid authenticated user.")
+    if document_repository.get_owned_document(str(document_id), owner_user_id) is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    history = conversation_repository.get_latest_conversation_history(
+        str(document_id), owner_user_id
+    )
+    if history is None:
+        return ConversationHistoryResponse()
+    return ConversationHistoryResponse.model_validate(history)
+
+
 @app.post(
     f"{settings.api_v1_prefix}/documents/{{document_id}}/summary",
     response_model=DocumentSummaryResponse,
@@ -544,6 +683,10 @@ def summarize_document(
     request: DocumentSummaryRequest,
     user: Annotated[dict, Depends(get_current_user)],
     repository: Annotated[DocumentChunkRepository, Depends()],
+    analysis_cache: Annotated[
+        DocumentAnalysisCacheRepository,
+        Depends(get_document_analysis_cache_repository),
+    ],
     answer_client: Annotated[OpenRouterAnswerClient, Depends(get_answer_client)],
 ) -> DocumentSummaryResponse:
     owner_user_id = str(user.get("sub") or user.get("id") or "")
@@ -554,6 +697,18 @@ def summarize_document(
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
 
+    processing_fingerprint = document.get("processing_fingerprint")
+    if processing_fingerprint:
+        cached = analysis_cache.get_cached_response(
+            document_id=str(document_id),
+            user_id=owner_user_id,
+            analysis_type="summary",
+            analysis_key=request.style,
+            processing_fingerprint=str(processing_fingerprint),
+        )
+        if cached is not None:
+            return DocumentSummaryResponse.model_validate(cached)
+
     chunks = repository.list_chunks(str(document_id), owner_user_id)
     service = HierarchicalSummarizationService(
         answer_client,
@@ -563,14 +718,29 @@ def summarize_document(
         max_reduction_levels=settings.summarization_max_reduction_levels,
     )
     try:
-        return service.summarize(
+        result = service.summarize(
             document_id=str(document_id),
             style=request.style,
             chunks=chunks,
         )
+        if processing_fingerprint:
+            analysis_cache.save_response(
+                document_id=str(document_id),
+                user_id=owner_user_id,
+                analysis_type="summary",
+                analysis_key=request.style,
+                processing_fingerprint=str(processing_fingerprint),
+                response=result.model_dump(mode="json"),
+            )
+        return result
     except EmptyDocumentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except EvidenceValidationError as exc:
+        logger.warning(
+            "Summary evidence validation failed for document %s: %s",
+            document_id,
+            str(exc),
+        )
         raise HTTPException(status_code=502, detail="Summary evidence validation failed.") from exc
     except SummarizationError as exc:
         logger.warning("Summarization failed for document %s: %s", document_id, str(exc))
@@ -587,6 +757,10 @@ def extract_document_clauses(
     document_id: UUID,
     user: Annotated[dict, Depends(get_current_user)],
     repository: Annotated[DocumentChunkRepository, Depends()],
+    analysis_cache: Annotated[
+        DocumentAnalysisCacheRepository,
+        Depends(get_document_analysis_cache_repository),
+    ],
     answer_client: Annotated[OpenRouterAnswerClient, Depends(get_answer_client)],
 ) -> DocumentExtractionResponse:
     owner_user_id = str(user.get("sub") or user.get("id") or "")
@@ -597,6 +771,18 @@ def extract_document_clauses(
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
 
+    processing_fingerprint = document.get("processing_fingerprint")
+    if processing_fingerprint:
+        cached = analysis_cache.get_cached_response(
+            document_id=str(document_id),
+            user_id=owner_user_id,
+            analysis_type="extraction",
+            analysis_key="v1",
+            processing_fingerprint=str(processing_fingerprint),
+        )
+        if cached is not None:
+            return DocumentExtractionResponse.model_validate(cached)
+
     chunks = repository.list_chunks(str(document_id), owner_user_id)
     service = ClauseExtractionService(
         answer_client,
@@ -604,7 +790,17 @@ def extract_document_clauses(
         max_output_tokens=settings.summarization_max_tokens,
     )
     try:
-        return service.extract(document_id=str(document_id), chunks=chunks)
+        result = service.extract(document_id=str(document_id), chunks=chunks)
+        if processing_fingerprint:
+            analysis_cache.save_response(
+                document_id=str(document_id),
+                user_id=owner_user_id,
+                analysis_type="extraction",
+                analysis_key="v1",
+                processing_fingerprint=str(processing_fingerprint),
+                response=result.model_dump(mode="json"),
+            )
+        return result
     except ExtractionEvidenceValidationError as exc:
         logger.warning(
             "Clause extraction evidence validation failed for document %s: %s",

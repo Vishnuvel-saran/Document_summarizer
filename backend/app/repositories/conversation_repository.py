@@ -70,6 +70,57 @@ class ConversationRepository:
             )
             return [dict(row) for row in reversed(rows)]
 
+    def get_latest_conversation_history(
+        self, document_id: str, user_id: str, limit: int = 100
+    ) -> dict[str, Any] | None:
+        if limit <= 0:
+            raise ValueError("Conversation history limit must be positive.")
+        with self._session_factory() as connection:
+            conversation = (
+                connection.execute(
+                    text(
+                        """
+                        SELECT id
+                        FROM public.conversations
+                        WHERE document_id = :document_id AND user_id = :user_id
+                        ORDER BY updated_at DESC, created_at DESC, id DESC
+                        LIMIT 1
+                        """
+                    ),
+                    {"document_id": document_id, "user_id": user_id},
+                )
+                .mappings()
+                .first()
+            )
+            if conversation is None:
+                return None
+
+            conversation_id = str(conversation["id"])
+            rows = (
+                connection.execute(
+                    text(
+                        """
+                        SELECT id, role, content, evidence, created_at
+                        FROM public.messages
+                        WHERE conversation_id = :conversation_id
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT :limit
+                        """
+                    ),
+                    {"conversation_id": conversation_id, "limit": limit},
+                )
+                .mappings()
+                .all()
+            )
+            messages = [dict(row) for row in reversed(rows)]
+            for message in messages:
+                message["id"] = str(message["id"])
+                evidence = message.get("evidence") or []
+                message["evidence"] = (
+                    json.loads(evidence) if isinstance(evidence, str) else evidence
+                )
+            return {"conversation_id": conversation_id, "messages": messages}
+
     def persist_exchange(
         self,
         *,

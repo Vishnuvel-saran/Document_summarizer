@@ -14,11 +14,13 @@ class FakeClient:
         self.replies = list(replies or [])
         self.fail = fail
         self.calls: list[list[dict[str, str]]] = []
+        self.call_options: list[dict[str, object]] = []
 
     def complete(
         self, messages: list[dict[str, str]], **kwargs: object
     ) -> str:
         self.calls.append(messages)
+        self.call_options.append(kwargs)
         if self.fail:
             raise AnswerClientError("Provider unavailable.")
         return self.replies.pop(0)
@@ -76,6 +78,7 @@ def test_answer_returns_validated_citation_with_stored_metadata() -> None:
     assert result.citations[0].chunk_id == "chunk-1"
     assert result.citations[0].quote == _chunk().content
     assert result.citations[0].page_number == 4
+    assert client.call_options[0]["json_mode"] is True
     assert result.citations[0].section_title == "Termination"
 
 

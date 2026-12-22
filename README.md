@@ -4,9 +4,9 @@ This repository is the foundation for an AI-powered document intelligence platfo
 
 ## Current implementation status
 
-Completed for Day 1 through Day 8:
+Completed for Day 1 through Day 10:
 
-- React + Vite frontend with a backend status indicator
+- React + Vite frontend with Supabase Auth and responsive document dashboard/workspace
 - FastAPI API with `GET /api/v1/health`
 - `GET /api/v1/db-health` for database reachability checks
 - SQLAlchemy + Psycopg configuration module
@@ -29,13 +29,14 @@ Completed for Day 1 through Day 8:
 - **Conversational RAG**: `POST /api/v1/chat/ask` resolves follow-ups, validates citations/page references, abstains on unsupported answers, and persists conversation turns
 - **Hierarchical summary**: `POST /api/v1/documents/{document_id}/summary` with map, reduce, and evidence-validation stages
 - **Fine-print extraction**: `POST /api/v1/documents/{document_id}/extract` returns structured clauses with exact, validated source quotations and stored page metadata
+- **Authenticated document workspace**: Supabase sign-in, owner-scoped document dashboard, PDF/DOCX upload and processing, document detail routes, and summary/clause/chat entry points
+- **Evidence viewer and conversational workspace**: summary and clause citations open the owner-scoped source chunk; chat history and validated citations restore from persisted conversations after refresh
 - architecture, database, ingestion, and API documentation
 - backend and frontend tests
 
 Deferred to future phases:
 
 - advanced reranking workflows
-- full auth UI and session flows
 - production deployment and monitoring
 
 The local environment has no `OPENROUTER_API_KEY`, so real OpenRouter embedding calls remain unverified. Unit tests mock embedding responses; the live Supabase integration path uses deterministic stub vectors.
@@ -101,6 +102,10 @@ The app exposes:
 - `GET /api/v1/health`
 - `GET /api/v1/db-health`
 - `POST /api/v1/documents` for secure PDF/DOCX upload validation and content extraction
+- `GET /api/v1/documents` and `GET /api/v1/documents/{document_id}` for owner-scoped document discovery and metadata
+- `GET /api/v1/documents/{document_id}/chunks/{chunk_id}` for owner-scoped original source text and evidence provenance
+- `GET /api/v1/documents/{document_id}/chat` for the latest persisted conversation and citations
+- `DELETE /api/v1/documents/{document_id}` for owner-scoped document and private Storage deletion
 - `POST /api/v1/documents/{document_id}/process` for authenticated chunking, embeddings, and vector persistence
 - `POST /api/v1/documents/{document_id}/search` for BM25, semantic, and hybrid retrieval
 - `POST /api/v1/documents/{document_id}/answer` for grounded document questions
@@ -111,7 +116,7 @@ The app exposes:
 ## Supabase and database setup
 
 1. Create a Supabase project if one does not already exist.
-2. For a new database, run `backend/migrations/001_initial_schema.sql` and then `backend/migrations/002_chunk_embeddings.sql` once each. On a database where Day 2 is already applied, run only migration `002`.
+2. For a new database, run `backend/migrations/001_initial_schema.sql`, `backend/migrations/002_chunk_embeddings.sql`, and `backend/migrations/003_document_analysis_cache.sql` once each. On an existing database, apply whichever numbered migrations have not already been applied.
 3. Create a private Storage bucket named `documents` if it does not already exist.
 4. Ensure the database role permissions match the intended execution model.
 5. Set the environment values in `backend/.env`:
@@ -176,7 +181,11 @@ Default frontend config uses:
 
 ```env
 VITE_API_BASE_URL=http://127.0.0.1:8000
+VITE_SUPABASE_URL=https://<project-ref>.supabase.co
+VITE_SUPABASE_ANON_KEY=<public-anon-key>
 ```
+
+The frontend uses only the public Supabase anon key for user sign-in; never set `SUPABASE_SERVICE_ROLE_KEY` or provider API keys in `VITE_*` variables. Sign in with an existing Supabase Auth user. Document upload invokes the backend upload endpoint and then processing endpoint; if processing is unavailable, the uploaded document remains visible with its current status and can be retried.
 
 ## Test commands
 
@@ -219,6 +228,7 @@ npm test -- --run
 - Day 5 retrieval evaluation: `docs/day5-retrieval-eval.md`
 - Day 7 fine-print and clause extraction: `docs/day7-clause-extraction.md`
 - Day 8 conversational document Q&A: `docs/day8-conversational-qa.md`
+- Day 9 frontend document workspace: `docs/day9-document-workspace.md`
 - Troubleshooting history: `docs/issues-and-discoveries.md`
 - Decisions: `docs/decisions.md`
 - Health endpoint contract: `GET /api/v1/health`
@@ -227,4 +237,4 @@ npm test -- --run
 
 ## Future phases
 
-Advanced reranking, a full authentication UI/session flow, the document workspace/evidence UI, evaluation, and production deployment and monitoring remain future work. Scanned-document OCR is not implemented; documents without extractable text cannot currently be processed.
+Advanced reranking, a full evidence viewer, evaluation, and production deployment and monitoring remain future work. Scanned-document OCR is not implemented; documents without extractable text cannot currently be processed.

@@ -116,8 +116,10 @@ The repository stores the schema in versioned migration files:
 
 - `backend/migrations/001_initial_schema.sql` — initial relational schema.
 - `backend/migrations/002_chunk_embeddings.sql` — pgvector extension, vector/provenance fields, and processing fingerprints.
+- `backend/migrations/003_document_analysis_cache.sql` — owner-protected cache for successful summaries and clause extraction, invalidated by processing fingerprint changes and cascaded on document deletion.
 
 Apply migration `002` once after `001` on an existing Day 2 database. It has been applied and verified against the configured Supabase project. Review migrations before applying them to another existing database.
+Apply migration `003_document_analysis_cache.sql` after `002` before deploying the analysis-cache code. Do not assume it is already applied to another Supabase project.
 
 ## Supabase-specific execution model
 

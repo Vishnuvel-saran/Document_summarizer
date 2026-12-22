@@ -15,9 +15,11 @@ class FakeClient:
     def __init__(self, replies: list[str]) -> None:
         self.replies = list(replies)
         self.calls: list[list[dict[str, str]]] = []
+        self.call_options: list[dict[str, object]] = []
 
     def complete(self, messages: list[dict[str, str]], **kwargs: object) -> str:
         self.calls.append(messages)
+        self.call_options.append(kwargs)
         return self.replies.pop(0)
 
 
@@ -75,6 +77,9 @@ def test_extract_returns_exact_evidence_and_database_page_metadata() -> None:
     assert result.clauses[0].importance == "medium"
     assert client.calls[0][0]["role"] == "system"
     assert "legal advice" in client.calls[0][0]["content"]
+    assert client.call_options == [
+        {"max_tokens": 4096, "reasoning_effort": "none", "json_mode": True}
+    ]
 
 
 def test_extract_empty_document_returns_empty_without_calling_model() -> None:

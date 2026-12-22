@@ -55,8 +55,8 @@ def test_short_document_returns_structured_summary_and_database_metadata() -> No
     assert result.findings[0].evidence[0].page_number == 2
     assert result.findings[0].evidence[0].section_title == "Terms"
     assert client.call_options == [
-        {"max_tokens": 4096, "reasoning_effort": "none"},
-        {"max_tokens": 4096, "reasoning_effort": "none"},
+        {"max_tokens": 4096, "reasoning_effort": "none", "json_mode": True},
+        {"max_tokens": 4096, "reasoning_effort": "none", "json_mode": True},
     ]
 
 
@@ -90,10 +90,48 @@ def test_chunk_order_is_preserved_in_map_grouping() -> None:
 
 
 def test_fabricated_evidence_id_is_rejected() -> None:
-    replies = [json.dumps({"findings": [{"text": "Invented fact", "category": "main_point", "evidence_chunk_ids": ["fake"]}], "limitations": []})]
+    invalid = json.dumps({"findings": [{"text": "Invented fact", "category": "main_point", "evidence_chunk_ids": ["fake"]}], "limitations": []})
+    replies = [invalid, invalid]
     service = HierarchicalSummarizationService(FakeClient(replies))
     with pytest.raises(EvidenceValidationError):
         service.summarize(document_id="doc-1", style="concise", chunks=[_chunk("c1", "Real text")])
+
+
+def test_fabricated_evidence_id_gets_one_correction_retry() -> None:
+    invalid = json.dumps(
+        {
+            "findings": [
+                {"text": "Payment is due.", "category": "obligation", "evidence_chunk_ids": ["fake"]}
+            ],
+            "limitations": [],
+        }
+    )
+    corrected = json.dumps(
+        {
+            "findings": [
+                {"text": "Payment is due.", "category": "obligation", "evidence_chunk_ids": ["c1"]}
+            ],
+            "limitations": [],
+        }
+    )
+    reduced = json.dumps(
+        {
+            "executive_summary": "Payment is due.",
+            "findings": [],
+            "limitations": [],
+        }
+    )
+    client = FakeClient([invalid, corrected, reduced])
+
+    result = HierarchicalSummarizationService(client).summarize(
+        document_id="doc-1",
+        style="concise",
+        chunks=[_chunk("c1", "Payment is due.")],
+    )
+
+    assert result.executive_summary == "Payment is due."
+    assert len(client.calls) == 3
+    assert "only these exact evidence_chunk_ids: c1" in client.calls[1][0]["content"]
 
 
 def test_empty_document_is_controlled_error() -> None:
@@ -113,9 +151,45 @@ def test_missing_metadata_is_represented_as_none() -> None:
 
 
 def test_malformed_model_response_is_clean_error() -> None:
-    service = HierarchicalSummarizationService(FakeClient(["not json"]))
+    client = FakeClient(["not json", "still not json"])
+    service = HierarchicalSummarizationService(client)
     with pytest.raises(SummarizationError, match="malformed structured output"):
         service.summarize(document_id="doc-1", style="concise", chunks=[_chunk("c1", "Text")])
+    assert len(client.calls) == 2
+
+
+def test_malformed_model_response_gets_one_schema_correction_retry() -> None:
+    map_reply = json.dumps(
+        {
+            "findings": [
+                {
+                    "text": "Payment is due in 30 days.",
+                    "category": "obligation",
+                    "evidence_chunk_ids": ["c1"],
+                }
+            ],
+            "limitations": [],
+        }
+    )
+    reduce_reply = json.dumps(
+        {
+            "executive_summary": "Payment is due in 30 days.",
+            "findings": [],
+            "limitations": [],
+        }
+    )
+    client = FakeClient(["not json", map_reply, reduce_reply])
+    service = HierarchicalSummarizationService(client)
+
+    result = service.summarize(
+        document_id="doc-1",
+        style="concise",
+        chunks=[_chunk("c1", "Payment is due in 30 days.")],
+    )
+
+    assert result.executive_summary == "Payment is due in 30 days."
+    assert len(client.calls) == 3
+    assert "previous response did not match" in client.calls[1][0]["content"]
 
 
 def test_provider_error_is_bounded_and_sanitized() -> None:

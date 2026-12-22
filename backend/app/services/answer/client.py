@@ -58,6 +58,7 @@ class OpenRouterAnswerClient:
         *,
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        json_mode: bool = False,
     ) -> str:
         """Send a list of chat messages and return the assistant reply text."""
         if not messages:
@@ -72,6 +73,8 @@ class OpenRouterAnswerClient:
         }
         if reasoning_effort is not None:
             request_options["extra_body"] = {"reasoning": {"effort": reasoning_effort}}
+        if json_mode:
+            request_options["response_format"] = {"type": "json_object"}
         try:
             response = self._client.chat.completions.create(
                 **request_options,

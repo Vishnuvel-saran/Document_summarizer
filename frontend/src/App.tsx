@@ -108,6 +108,7 @@ function App() {
     </section>
   ) : documentRoute ? (
     <DocumentWorkspace
+      key={documentRoute[1]}
       accessToken={session.accessToken}
       documentId={decodeURIComponent(documentRoute[1])}
       onUnauthorized={handleUnauthorized}

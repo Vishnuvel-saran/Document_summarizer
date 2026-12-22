@@ -8,6 +8,8 @@ vi.mock('./services/documentApi', () => ({
   askDocument: vi.fn(),
   extractDocumentClauses: vi.fn(),
   getDocument: vi.fn(),
+  getDocumentChatHistory: vi.fn(),
+  getDocumentEvidence: vi.fn(),
   getDocumentSummary: vi.fn(),
   deleteDocument: vi.fn(),
   listDocuments: vi.fn(),
@@ -54,6 +56,19 @@ beforeEach(() => {
   vi.mocked(documentApi.listDocuments).mockResolvedValue([])
   vi.mocked(documentApi.getDocument).mockResolvedValue(readyDocument)
   vi.mocked(documentApi.deleteDocument).mockResolvedValue()
+  vi.mocked(documentApi.getDocumentChatHistory).mockResolvedValue({
+    conversation_id: null,
+    messages: [],
+  })
+  vi.mocked(documentApi.getDocumentEvidence).mockResolvedValue({
+    chunk_id: 'chunk-1',
+    document_id: readyDocument.id,
+    content: 'Payment is due monthly. The tenant must give thirty days notice.',
+    page_number: 4,
+    page_start: 4,
+    page_end: 4,
+    section_title: 'Terms',
+  })
   vi.mocked(documentApi.getDocumentSummary).mockResolvedValue({
     document_id: readyDocument.id,
     style: 'concise',
@@ -144,13 +159,169 @@ describe('Document Intelligence workspace', () => {
     await user.click(await screen.findByRole('button', { name: /open sample\.pdf, ready/i }))
 
     expect(await screen.findByRole('heading', { name: 'sample.pdf' })).toBeInTheDocument()
-    const workspaceTabs = within(screen.getByRole('navigation', { name: /document workspace/i }))
-    expect(workspaceTabs.getByRole('button', { name: /summary/i })).toBeEnabled()
-    await user.click(workspaceTabs.getByRole('button', { name: /summary/i }))
+    const workspaceTabs = within(screen.getByRole('tablist', { name: /document workspace/i }))
+    expect(workspaceTabs.getByRole('tab', { name: /summary/i })).toBeEnabled()
+    await user.click(workspaceTabs.getByRole('tab', { name: /summary/i }))
 
     expect(await screen.findByText('A short overview of the document.')).toBeInTheDocument()
     expect(documentApi.getDocument).toHaveBeenCalledWith('test-access-token', 'doc-123')
     expect(documentApi.getDocumentSummary).toHaveBeenCalledWith('test-access-token', 'doc-123')
+  })
+
+  it('opens the source chunk from a summary finding', async () => {
+    vi.mocked(documentApi.listDocuments).mockResolvedValue([readyDocument])
+    vi.mocked(documentApi.getDocumentSummary).mockResolvedValue({
+      document_id: readyDocument.id,
+      style: 'concise',
+      executive_summary: 'Payment is due monthly.',
+      findings: [{
+        text: 'The payment is monthly.',
+        category: 'obligation',
+        evidence: [{
+          chunk_id: 'chunk-1',
+          page_number: 4,
+          page_start: 4,
+          page_end: 4,
+          section_title: 'Terms',
+        }],
+      }],
+      limitations: [],
+      map_group_count: 1,
+      reduction_level_count: 0,
+    })
+    const user = userEvent.setup()
+
+    render(<App />)
+    await signIn(user)
+    await user.click(await screen.findByRole('button', { name: /open sample\.pdf, ready/i }))
+    const workspaceTabs = within(await screen.findByRole('tablist', { name: /document workspace/i }))
+    await user.click(workspaceTabs.getByRole('tab', { name: /summary/i }))
+    await user.click(await screen.findByRole('button', { name: /view source.*page 4/i }))
+
+    expect(await screen.findByRole('heading', { name: /supporting evidence/i })).toBeInTheDocument()
+    expect(documentApi.getDocumentEvidence).toHaveBeenCalledWith(
+      'test-access-token',
+      readyDocument.id,
+      'chunk-1',
+    )
+    expect(document.querySelector('.evidence-source-text')).toHaveTextContent(
+      'Payment is due monthly. The tenant must give thirty days notice.',
+    )
+  })
+
+  it('opens and highlights the exact source quotation for an extracted clause', async () => {
+    vi.mocked(documentApi.listDocuments).mockResolvedValue([readyDocument])
+    vi.mocked(documentApi.extractDocumentClauses).mockResolvedValue({
+      document_id: readyDocument.id,
+      clauses: [{
+        category: 'termination',
+        title: 'Notice period',
+        clause_text: 'thirty days notice',
+        explanation: 'Written notice is required.',
+        importance: 'medium',
+        chunk_id: 'chunk-1',
+        page_number: 4,
+      }],
+    })
+    const user = userEvent.setup()
+
+    render(<App />)
+    await signIn(user)
+    await user.click(await screen.findByRole('button', { name: /open sample\.pdf, ready/i }))
+    const workspaceTabs = within(await screen.findByRole('tablist', { name: /document workspace/i }))
+    await user.click(workspaceTabs.getByRole('tab', { name: /key clauses/i }))
+    await user.click(await screen.findByRole('button', { name: /view source/i }))
+
+    expect(await screen.findByRole('heading', { name: /supporting evidence/i })).toBeInTheDocument()
+    expect(document.querySelector('.evidence-source-text mark')?.textContent).toBe(
+      'thirty days notice',
+    )
+    expect(documentApi.getDocumentEvidence).toHaveBeenCalledWith(
+      'test-access-token',
+      readyDocument.id,
+      'chunk-1',
+    )
+  })
+
+  it('loads persisted chat after opening the workspace and follows citations to evidence', async () => {
+    vi.mocked(documentApi.listDocuments).mockResolvedValue([readyDocument])
+    vi.mocked(documentApi.getDocumentChatHistory).mockResolvedValue({
+      conversation_id: 'conversation-1',
+      messages: [
+        {
+          id: 'user-message-1',
+          role: 'user',
+          content: 'What is the notice period?',
+          evidence: [],
+          created_at: '2026-12-22T10:00:00Z',
+        },
+        {
+          id: 'assistant-message-1',
+          role: 'assistant',
+          content: 'Thirty days notice.',
+          evidence: [{
+            chunk_id: 'chunk-1',
+            page_number: 4,
+            section_title: 'Terms',
+            quote: 'thirty days notice',
+          }],
+          created_at: '2026-12-22T10:01:00Z',
+        },
+      ],
+    })
+    const user = userEvent.setup()
+
+    render(<App />)
+    await signIn(user)
+    await user.click(await screen.findByRole('button', { name: /open sample\.pdf, ready/i }))
+    const workspaceTabs = within(await screen.findByRole('tablist', { name: /document workspace/i }))
+    await user.click(workspaceTabs.getByRole('tab', { name: /ask document/i }))
+
+    expect(await screen.findByText('What is the notice period?')).toBeInTheDocument()
+    expect(await screen.findByText('Thirty days notice.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /thirty days notice.*view source/i }))
+
+    expect(await screen.findByRole('heading', { name: /supporting evidence/i })).toBeInTheDocument()
+    expect(screen.getByText('thirty days notice').tagName).toBe('MARK')
+    expect(documentApi.getDocumentChatHistory).toHaveBeenCalledWith(
+      'test-access-token',
+      readyDocument.id,
+    )
+  })
+
+  it('sends follow-up questions using the restored conversation ID', async () => {
+    vi.mocked(documentApi.listDocuments).mockResolvedValue([readyDocument])
+    vi.mocked(documentApi.getDocumentChatHistory).mockResolvedValue({
+      conversation_id: 'conversation-1',
+      messages: [],
+    })
+    vi.mocked(documentApi.askDocument).mockResolvedValue({
+      answer: 'The notice period is thirty days.',
+      citations: [],
+      insufficient_evidence: false,
+      conversation_id: 'conversation-1',
+      message_id: 'assistant-message-2',
+    })
+    const user = userEvent.setup()
+
+    render(<App />)
+    await signIn(user)
+    await user.click(await screen.findByRole('button', { name: /open sample\.pdf, ready/i }))
+    const workspaceTabs = within(await screen.findByRole('tablist', { name: /document workspace/i }))
+    await user.click(workspaceTabs.getByRole('tab', { name: /ask document/i }))
+    await user.type(
+      await screen.findByRole('textbox', { name: /ask a question about this document/i }),
+      'What happens next?',
+    )
+    await user.click(screen.getByRole('button', { name: /send question/i }))
+
+    await screen.findByText('The notice period is thirty days.')
+    expect(documentApi.askDocument).toHaveBeenCalledWith(
+      'test-access-token',
+      readyDocument.id,
+      'conversation-1',
+      'What happens next?',
+    )
   })
 
   it('keeps the chat composer editable while another analysis request is running', async () => {
@@ -167,9 +338,9 @@ describe('Document Intelligence workspace', () => {
     await signIn(user)
     await user.click(await screen.findByRole('button', { name: /open sample\.pdf, ready/i }))
 
-    const workspaceTabs = within(await screen.findByRole('navigation', { name: /document workspace/i }))
-    await user.click(workspaceTabs.getByRole('button', { name: /summary/i }))
-    await user.click(workspaceTabs.getByRole('button', { name: /ask document/i }))
+    const workspaceTabs = within(await screen.findByRole('tablist', { name: /document workspace/i }))
+    await user.click(workspaceTabs.getByRole('tab', { name: /summary/i }))
+    await user.click(workspaceTabs.getByRole('tab', { name: /ask document/i }))
 
     const questionInput = screen.getByRole('textbox', { name: /ask a question about this document/i })
     expect(questionInput).toBeEnabled()
@@ -186,7 +357,7 @@ describe('Document Intelligence workspace', () => {
       reduction_level_count: 0,
     })
     await waitFor(() => expect(screen.queryByText('Working with your document…')).not.toBeInTheDocument())
-    await user.click(workspaceTabs.getByRole('button', { name: /summary/i }))
+    await user.click(workspaceTabs.getByRole('tab', { name: /summary/i }))
     expect(await screen.findByText('A short overview of the document.')).toBeInTheDocument()
   })
 

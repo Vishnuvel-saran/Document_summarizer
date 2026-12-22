@@ -1,7 +1,9 @@
 import { apiBaseUrl, apiRequest, ApiError } from './api'
 import type {
   ChatResponse,
+  ConversationHistoryResponse,
   DocumentListResponse,
+  DocumentEvidence,
   DocumentRecord,
   ExtractionResponse,
   ProcessingResponse,
@@ -67,6 +69,27 @@ export function extractDocumentClauses(
     `${DOCUMENTS_PATH}/${encodeURIComponent(documentId)}/extract`,
     accessToken,
     { method: 'POST' },
+  )
+}
+
+export function getDocumentEvidence(
+  accessToken: string,
+  documentId: string,
+  chunkId: string,
+): Promise<DocumentEvidence> {
+  return apiRequest(
+    `${DOCUMENTS_PATH}/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}`,
+    accessToken,
+  )
+}
+
+export function getDocumentChatHistory(
+  accessToken: string,
+  documentId: string,
+): Promise<ConversationHistoryResponse> {
+  return apiRequest(
+    `${DOCUMENTS_PATH}/${encodeURIComponent(documentId)}/chat`,
+    accessToken,
   )
 }
 

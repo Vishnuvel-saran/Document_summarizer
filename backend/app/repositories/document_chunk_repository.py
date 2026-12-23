@@ -21,6 +21,14 @@ class DocumentNotReadyError(RuntimeError):
     pass
 
 
+class DocumentDeletingError(RuntimeError):
+    pass
+
+
+class DocumentProcessingInProgressError(RuntimeError):
+    pass
+
+
 class EmbeddingModelMismatchError(RuntimeError):
     pass
 
@@ -80,6 +88,23 @@ class DocumentChunkRepository:
                 text(
                     """
                     DELETE FROM public.documents
+                    WHERE id = :document_id
+                      AND user_id = :user_id
+                      AND status = 'deleting'
+                    RETURNING id
+                    """
+                ),
+                {"document_id": document_id, "user_id": user_id},
+            )
+            return result.first() is not None
+
+    def mark_deleting(self, document_id: str, user_id: str) -> bool:
+        with self._session_factory() as connection:
+            result = connection.execute(
+                text(
+                    """
+                    UPDATE public.documents
+                    SET status = 'deleting', updated_at = NOW()
                     WHERE id = :document_id AND user_id = :user_id
                     RETURNING id
                     """
@@ -95,13 +120,80 @@ class DocumentChunkRepository:
                     """
                     UPDATE public.documents
                     SET status = 'processing', processing_error = NULL, updated_at = NOW()
-                    WHERE id = :document_id AND user_id = :user_id
+                    WHERE id = :document_id
+                      AND user_id = :user_id
+                      AND (
+                          status IN ('uploaded', 'failed', 'ready')
+                          OR (
+                              status = 'processing'
+                              AND updated_at < NOW() - INTERVAL '30 minutes'
+                          )
+                      )
                     """
                 ),
                 {"document_id": document_id, "user_id": user_id},
             )
             if result.rowcount != 1:
-                raise DocumentNotFoundError("Document not found.")
+                row = (
+                    connection.execute(
+                        text(
+                            """
+                            SELECT status
+                            FROM public.documents
+                            WHERE id = :document_id AND user_id = :user_id
+                            """
+                        ),
+                        {"document_id": document_id, "user_id": user_id},
+                    )
+                    .mappings()
+                    .first()
+                )
+                if row is None:
+                    raise DocumentNotFoundError("Document not found.")
+                if row["status"] == "deleting":
+                    raise DocumentDeletingError("Document is being deleted.")
+                if row["status"] == "processing":
+                    raise DocumentProcessingInProgressError(
+                        "Document processing is already in progress."
+                    )
+                raise DocumentNotReadyError("Document cannot be processed.")
+
+    def mark_ready_without_reprocessing(
+        self, document_id: str, user_id: str
+    ) -> None:
+        with self._session_factory() as connection:
+            result = connection.execute(
+                text(
+                    """
+                    UPDATE public.documents
+                    SET status = 'ready', processing_error = NULL, updated_at = NOW()
+                    WHERE id = :document_id
+                      AND user_id = :user_id
+                      AND status = 'processing'
+                    """
+                ),
+                {"document_id": document_id, "user_id": user_id},
+            )
+            if result.rowcount != 1:
+                row = (
+                    connection.execute(
+                        text(
+                            """
+                            SELECT status
+                            FROM public.documents
+                            WHERE id = :document_id AND user_id = :user_id
+                            """
+                        ),
+                        {"document_id": document_id, "user_id": user_id},
+                    )
+                    .mappings()
+                    .first()
+                )
+                if row is None:
+                    raise DocumentNotFoundError("Document not found.")
+                if row["status"] == "deleting":
+                    raise DocumentDeletingError("Document is being deleted.")
+                raise DocumentNotReadyError("Document is no longer processing.")
 
     def mark_failed(self, document_id: str, user_id: str, error_code: str) -> None:
         safe_code = (
@@ -113,7 +205,9 @@ class DocumentChunkRepository:
                     """
                     UPDATE public.documents
                     SET status = 'failed', processing_error = :error_code, updated_at = NOW()
-                    WHERE id = :document_id AND user_id = :user_id
+                    WHERE id = :document_id
+                      AND user_id = :user_id
+                      AND status = 'processing'
                     """
                 ),
                 {
@@ -186,7 +280,9 @@ class DocumentChunkRepository:
                     SET status = 'ready', processing_error = NULL,
                         processing_fingerprint = :processing_fingerprint,
                         embedding_model = :embedding_model, updated_at = NOW()
-                    WHERE id = :document_id AND user_id = :user_id
+                    WHERE id = :document_id
+                      AND user_id = :user_id
+                      AND status = 'processing'
                     RETURNING id
                     """
                 ),
@@ -198,7 +294,25 @@ class DocumentChunkRepository:
                 },
             ).first()
             if updated is None:
-                raise DocumentNotFoundError("Document not found.")
+                row = (
+                    connection.execute(
+                        text(
+                            """
+                            SELECT status
+                            FROM public.documents
+                            WHERE id = :document_id AND user_id = :user_id
+                            """
+                        ),
+                        {"document_id": document_id, "user_id": user_id},
+                    )
+                    .mappings()
+                    .first()
+                )
+                if row is None:
+                    raise DocumentNotFoundError("Document not found.")
+                if row["status"] == "deleting":
+                    raise DocumentDeletingError("Document is being deleted.")
+                raise DocumentNotReadyError("Document is no longer processing.")
 
             connection.execute(
                 text(

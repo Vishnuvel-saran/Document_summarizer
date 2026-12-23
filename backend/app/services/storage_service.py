@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from app.core.config import settings
 
 
@@ -70,4 +72,22 @@ class SupabaseStorageService:
             raise RuntimeError("The Supabase Python client is not installed.") from exc
 
         client = create_client(self.supabase_url, self.service_role_key)
-        client.storage.from_(self.bucket_name).remove([storage_path])
+        try:
+            client.storage.from_(self.bucket_name).remove([storage_path])
+        except Exception as exc:
+            if self._is_not_found(exc):
+                return
+            raise
+
+    @staticmethod
+    def _is_not_found(error: Exception) -> bool:
+        status: Any = getattr(error, "status", None) or getattr(
+            error, "status_code", None
+        )
+        if status is None:
+            response = getattr(error, "response", None)
+            status = getattr(response, "status_code", None)
+        try:
+            return int(status) == 404
+        except (TypeError, ValueError):
+            return False

@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 
-DocumentStatus = Literal["uploaded", "processing", "ready", "failed"]
+DocumentStatus = Literal["uploaded", "processing", "ready", "failed", "deleting"]
 
 
 class DocumentRecord(BaseModel):

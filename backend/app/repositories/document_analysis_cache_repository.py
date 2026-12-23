@@ -13,6 +13,10 @@ from app import db as db_module
 AnalysisType = Literal["summary", "extraction"]
 
 
+class AnalysisCacheWriteConflictError(RuntimeError):
+    pass
+
+
 class DocumentAnalysisCacheRepository:
     def __init__(
         self,
@@ -28,6 +32,7 @@ class DocumentAnalysisCacheRepository:
         analysis_type: AnalysisType,
         analysis_key: str,
         processing_fingerprint: str,
+        model_id: str,
     ) -> dict[str, Any] | None:
         with self._session_factory() as connection:
             row = (
@@ -43,6 +48,7 @@ class DocumentAnalysisCacheRepository:
                           AND cache.analysis_type = :analysis_type
                           AND cache.analysis_key = :analysis_key
                           AND cache.processing_fingerprint = :processing_fingerprint
+                          AND cache.model_id = :model_id
                         """
                     ),
                     {
@@ -51,6 +57,7 @@ class DocumentAnalysisCacheRepository:
                         "analysis_type": analysis_type,
                         "analysis_key": analysis_key,
                         "processing_fingerprint": processing_fingerprint,
+                        "model_id": model_id,
                     },
                 )
                 .mappings()
@@ -74,6 +81,8 @@ class DocumentAnalysisCacheRepository:
         analysis_key: str,
         processing_fingerprint: str,
         response: dict[str, Any],
+        model_id: str,
+        generation_config: dict[str, Any],
     ) -> None:
         with self._session_factory() as connection:
             saved = connection.execute(
@@ -81,11 +90,13 @@ class DocumentAnalysisCacheRepository:
                     """
                     INSERT INTO public.document_analysis_cache (
                         document_id, analysis_type, analysis_key,
-                        processing_fingerprint, response, updated_at
+                        processing_fingerprint, response, model_id,
+                        generation_config, updated_at
                     )
                     SELECT document.id, :analysis_type, :analysis_key,
                            document.processing_fingerprint,
-                           CAST(:response AS jsonb), NOW()
+                           CAST(:response AS jsonb), :model_id,
+                           CAST(:generation_config AS jsonb), NOW()
                     FROM public.documents AS document
                     WHERE document.id = :document_id
                       AND document.user_id = :user_id
@@ -95,6 +106,8 @@ class DocumentAnalysisCacheRepository:
                     DO UPDATE SET
                         processing_fingerprint = EXCLUDED.processing_fingerprint,
                         response = EXCLUDED.response,
+                        model_id = EXCLUDED.model_id,
+                        generation_config = EXCLUDED.generation_config,
                         updated_at = NOW()
                     RETURNING document_id
                     """
@@ -106,9 +119,13 @@ class DocumentAnalysisCacheRepository:
                     "analysis_key": analysis_key,
                     "processing_fingerprint": processing_fingerprint,
                     "response": json.dumps(response, ensure_ascii=False),
+                    "model_id": model_id,
+                    "generation_config": json.dumps(
+                        generation_config, ensure_ascii=False
+                    ),
                 },
             ).first()
             if saved is None:
-                raise RuntimeError(
+                raise AnalysisCacheWriteConflictError(
                     "Document changed before the analysis result could be cached."
                 )

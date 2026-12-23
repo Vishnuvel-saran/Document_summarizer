@@ -3,7 +3,11 @@ from io import BytesIO
 import fitz
 import pytest
 
-from app.repositories.document_chunk_repository import DocumentNotFoundError
+from app.repositories.document_chunk_repository import (
+    DocumentDeletingError,
+    DocumentNotFoundError,
+    DocumentProcessingInProgressError,
+)
 from app.services.chunking import ChunkingConfig, StructureAwareChunker
 from app.services.document_processing_service import (
     DocumentProcessingError,
@@ -34,7 +38,14 @@ class FakeRepository:
         return len(self.chunks)
 
     def mark_processing(self, document_id: str, user_id: str) -> None:
+        if self.document["status"] == "deleting":
+            raise DocumentDeletingError("Document is being deleted.")
+        if self.document["status"] == "processing":
+            raise DocumentProcessingInProgressError("Already processing.")
         self.document["status"] = "processing"
+
+    def mark_ready_without_reprocessing(self, document_id: str, user_id: str) -> None:
+        self.document["status"] = "ready"
 
     def mark_failed(self, document_id: str, user_id: str, error_code: str) -> None:
         self.document["status"] = "failed"
@@ -130,6 +141,32 @@ def test_processing_rejects_other_users_before_storage_access() -> None:
 
     with pytest.raises(DocumentNotFoundError):
         _service(repository, storage, provider).process_document("doc-1", "user-2")
+
+    assert storage.downloaded_paths == []
+    assert provider.calls == 0
+
+
+def test_processing_rejects_a_document_marked_for_deletion() -> None:
+    repository = FakeRepository()
+    repository.document["status"] = "deleting"
+    storage = FakeStorage(_make_pdf_bytes())
+    provider = FakeEmbeddingProvider()
+
+    with pytest.raises(DocumentDeletingError):
+        _service(repository, storage, provider).process_document("doc-1", "user-1")
+
+    assert storage.downloaded_paths == []
+    assert provider.calls == 0
+
+
+def test_processing_rejects_a_duplicate_in_progress_attempt() -> None:
+    repository = FakeRepository()
+    repository.document["status"] = "processing"
+    storage = FakeStorage(_make_pdf_bytes())
+    provider = FakeEmbeddingProvider()
+
+    with pytest.raises(DocumentProcessingInProgressError):
+        _service(repository, storage, provider).process_document("doc-1", "user-1")
 
     assert storage.downloaded_paths == []
     assert provider.calls == 0

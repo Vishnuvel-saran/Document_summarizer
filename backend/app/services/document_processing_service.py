@@ -9,6 +9,7 @@ from typing import Any
 
 from app.repositories.document_chunk_repository import (
     DocumentChunkRepository,
+    DocumentDeletingError,
     DocumentNotFoundError,
 )
 from app.schemas.document_processing import DocumentProcessingResponse
@@ -46,6 +47,7 @@ class DocumentProcessingService:
         document = self.repository.get_owned_document(document_id, owner_user_id)
         if document is None:
             raise DocumentNotFoundError("Document not found.")
+        self.repository.mark_processing(document_id, owner_user_id)
 
         try:
             file_bytes = self.storage.download_document(document["storage_path"])
@@ -68,6 +70,9 @@ class DocumentProcessingService:
                 and self.repository.count_chunks(document_id, owner_user_id)
                 == len(chunks)
             ):
+                self.repository.mark_ready_without_reprocessing(
+                    document_id, owner_user_id
+                )
                 return DocumentProcessingResponse(
                     document_id=document_id,
                     status="ready",
@@ -76,7 +81,6 @@ class DocumentProcessingService:
                     skipped=True,
                 )
 
-            self.repository.mark_processing(document_id, owner_user_id)
             vectors = self.embedding_provider.embed_documents(
                 [chunk.content for chunk in chunks]
             )
@@ -99,6 +103,8 @@ class DocumentProcessingService:
                 embedding_model=self.embedding_provider.model_id,
             )
         except DocumentNotFoundError:
+            raise
+        except DocumentDeletingError:
             raise
         except Exception as exc:
             error_code = type(exc).__name__

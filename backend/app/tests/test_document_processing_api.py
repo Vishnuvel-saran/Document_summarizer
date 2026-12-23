@@ -7,7 +7,10 @@ from fastapi.testclient import TestClient
 from app.auth import get_current_user
 from app.core.config import settings
 from app.main import app, get_document_processing_service
-from app.repositories.document_chunk_repository import DocumentChunkRepository
+from app.repositories.document_chunk_repository import (
+    DocumentChunkRepository,
+    DocumentDeletingError,
+)
 from app.schemas.document_processing import DocumentProcessingResponse
 from app.schemas.retrieval import DocumentSearchRequest, DocumentSearchResponse, RetrievalMode, RetrievalResult
 from app.services.embeddings.openrouter_provider import OpenRouterEmbeddingProvider
@@ -49,6 +52,20 @@ def test_document_processing_route_returns_structured_result() -> None:
         "skipped": False,
     }
     service.process_document.assert_called_once_with(document_id, "user-123")
+
+
+def test_document_processing_route_reports_deletion_conflict() -> None:
+    service = MagicMock()
+    service.process_document.side_effect = DocumentDeletingError("being deleted")
+    app.dependency_overrides[get_current_user] = lambda: {"sub": "user-123"}
+    app.dependency_overrides[get_document_processing_service] = lambda: service
+    try:
+        response = client.post(f"/api/v1/documents/{uuid4()}/process")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Document is being deleted."}
 
 
 def test_document_processing_route_requires_embedding_api_key(monkeypatch) -> None:

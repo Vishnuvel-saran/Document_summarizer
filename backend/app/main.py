@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import os
 import uuid
@@ -18,12 +20,15 @@ from app.repositories.conversation_repository import (
     ConversationRepository,
 )
 from app.repositories.document_analysis_cache_repository import (
+    AnalysisCacheWriteConflictError,
     DocumentAnalysisCacheRepository,
 )
 from app.repositories.document_chunk_repository import (
     DocumentChunkRepository,
+    DocumentDeletingError,
     DocumentNotFoundError,
     DocumentNotReadyError,
+    DocumentProcessingInProgressError,
     EmbeddingModelMismatchError,
 )
 from app.schemas.db_health import DBHealthResponse
@@ -75,6 +80,11 @@ from app.services.summarization import (
 
 logger = logging.getLogger("document_intelligence_api")
 MAX_UPLOAD_SIZE_BYTES = 15 * 1024 * 1024
+
+
+def _analysis_cache_key(config: dict[str, object]) -> str:
+    canonical = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def persist_document_metadata(
@@ -275,16 +285,38 @@ def delete_document(
         raise HTTPException(status_code=404, detail="Document not found.")
 
     try:
+        marked = repository.mark_deleting(str(document_id), owner_user_id)
+    except Exception as exc:
+        logger.warning("Could not mark document for deletion: %s", document_id)
+        raise HTTPException(
+            status_code=503, detail="Could not begin document deletion. Retry this request."
+        ) from exc
+    if not marked:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    try:
         storage.delete_document(str(record["storage_path"]))
     except Exception as exc:
         logger.warning("Document storage deletion failed for document %s", document_id)
         raise HTTPException(
             status_code=503,
-            detail="Could not delete the document from storage. No database records were removed.",
+            detail="Deletion is pending because storage cleanup failed. Retry this request.",
         ) from exc
 
-    if not repository.delete_owned_document(str(document_id), owner_user_id):
-        raise HTTPException(status_code=404, detail="Document not found.")
+    try:
+        deleted = repository.delete_owned_document(str(document_id), owner_user_id)
+    except Exception as exc:
+        logger.warning("Document database cleanup failed for document %s", document_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Storage was cleaned up, but database cleanup is pending. Retry this request.",
+        ) from exc
+    if not deleted:
+        if repository.get_owned_document(str(document_id), owner_user_id) is not None:
+            raise HTTPException(
+                status_code=503,
+                detail="Storage was cleaned up, but database cleanup is pending. Retry this request.",
+            )
 
 
 @app.post(
@@ -387,6 +419,14 @@ def process_document(
         return processor.process_document(str(document_id), owner_user_id)
     except DocumentNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Document not found.") from exc
+    except DocumentDeletingError as exc:
+        raise HTTPException(status_code=409, detail="Document is being deleted.") from exc
+    except DocumentProcessingInProgressError as exc:
+        raise HTTPException(
+            status_code=409, detail="Document processing is already in progress."
+        ) from exc
+    except DocumentNotReadyError as exc:
+        raise HTTPException(status_code=409, detail="Document is not ready to process.") from exc
     except DocumentProcessingError as exc:
         raise HTTPException(
             status_code=500,
@@ -696,15 +736,34 @@ def summarize_document(
     document = repository.get_owned_document(str(document_id), owner_user_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
+    if document.get("status") != "ready":
+        raise HTTPException(
+            status_code=409, detail="Document must be ready before it can be summarized."
+        )
 
     processing_fingerprint = document.get("processing_fingerprint")
+    map_max_chars = settings.summarization_map_max_chars
+    reduce_max_chars = settings.summarization_reduce_max_chars
+    max_output_tokens = settings.summarization_max_tokens
+    max_reduction_levels = settings.summarization_max_reduction_levels
+    generation_config: dict[str, object] = {
+        "prompt_version": "summary-v1",
+        "model_id": settings.answer_model,
+        "style": request.style,
+        "map_max_chars": map_max_chars,
+        "reduce_max_chars": reduce_max_chars,
+        "max_output_tokens": max_output_tokens,
+        "max_reduction_levels": max_reduction_levels,
+    }
+    analysis_key = _analysis_cache_key(generation_config)
     if processing_fingerprint:
         cached = analysis_cache.get_cached_response(
             document_id=str(document_id),
             user_id=owner_user_id,
             analysis_type="summary",
-            analysis_key=request.style,
+            analysis_key=analysis_key,
             processing_fingerprint=str(processing_fingerprint),
+            model_id=settings.answer_model,
         )
         if cached is not None:
             return DocumentSummaryResponse.model_validate(cached)
@@ -712,10 +771,10 @@ def summarize_document(
     chunks = repository.list_chunks(str(document_id), owner_user_id)
     service = HierarchicalSummarizationService(
         answer_client,
-        map_max_chars=settings.summarization_map_max_chars,
-        reduce_max_chars=settings.summarization_reduce_max_chars,
-        max_output_tokens=settings.summarization_max_tokens,
-        max_reduction_levels=settings.summarization_max_reduction_levels,
+        map_max_chars=map_max_chars,
+        reduce_max_chars=reduce_max_chars,
+        max_output_tokens=max_output_tokens,
+        max_reduction_levels=max_reduction_levels,
     )
     try:
         result = service.summarize(
@@ -728,11 +787,17 @@ def summarize_document(
                 document_id=str(document_id),
                 user_id=owner_user_id,
                 analysis_type="summary",
-                analysis_key=request.style,
+                analysis_key=analysis_key,
                 processing_fingerprint=str(processing_fingerprint),
                 response=result.model_dump(mode="json"),
+                model_id=settings.answer_model,
+                generation_config=generation_config,
             )
         return result
+    except AnalysisCacheWriteConflictError as exc:
+        raise HTTPException(
+            status_code=409, detail="Document changed during analysis. Retry when it is ready."
+        ) from exc
     except EmptyDocumentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except EvidenceValidationError as exc:
@@ -770,15 +835,29 @@ def extract_document_clauses(
     document = repository.get_owned_document(str(document_id), owner_user_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
+    if document.get("status") != "ready":
+        raise HTTPException(
+            status_code=409, detail="Document must be ready before clauses can be extracted."
+        )
 
     processing_fingerprint = document.get("processing_fingerprint")
+    max_input_chars = settings.summarization_map_max_chars
+    max_output_tokens = settings.summarization_max_tokens
+    generation_config: dict[str, object] = {
+        "prompt_version": "extraction-v1",
+        "model_id": settings.answer_model,
+        "max_input_chars": max_input_chars,
+        "max_output_tokens": max_output_tokens,
+    }
+    analysis_key = _analysis_cache_key(generation_config)
     if processing_fingerprint:
         cached = analysis_cache.get_cached_response(
             document_id=str(document_id),
             user_id=owner_user_id,
             analysis_type="extraction",
-            analysis_key="v1",
+            analysis_key=analysis_key,
             processing_fingerprint=str(processing_fingerprint),
+            model_id=settings.answer_model,
         )
         if cached is not None:
             return DocumentExtractionResponse.model_validate(cached)
@@ -786,8 +865,8 @@ def extract_document_clauses(
     chunks = repository.list_chunks(str(document_id), owner_user_id)
     service = ClauseExtractionService(
         answer_client,
-        max_input_chars=settings.summarization_map_max_chars,
-        max_output_tokens=settings.summarization_max_tokens,
+        max_input_chars=max_input_chars,
+        max_output_tokens=max_output_tokens,
     )
     try:
         result = service.extract(document_id=str(document_id), chunks=chunks)
@@ -796,11 +875,17 @@ def extract_document_clauses(
                 document_id=str(document_id),
                 user_id=owner_user_id,
                 analysis_type="extraction",
-                analysis_key="v1",
+                analysis_key=analysis_key,
                 processing_fingerprint=str(processing_fingerprint),
                 response=result.model_dump(mode="json"),
+                model_id=settings.answer_model,
+                generation_config=generation_config,
             )
         return result
+    except AnalysisCacheWriteConflictError as exc:
+        raise HTTPException(
+            status_code=409, detail="Document changed during analysis. Retry when it is ready."
+        ) from exc
     except ExtractionEvidenceValidationError as exc:
         logger.warning(
             "Clause extraction evidence validation failed for document %s: %s",

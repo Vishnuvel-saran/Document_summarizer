@@ -6,6 +6,7 @@ function StatusBadge({ status }: { status: DocumentStatus }) {
     processing: 'Processing',
     ready: 'Ready',
     failed: 'Failed',
+    deleting: 'Deletion pending',
   }
   return (
     <span className={`status-pill status-${status}`}>

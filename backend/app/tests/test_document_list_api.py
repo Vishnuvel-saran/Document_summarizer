@@ -136,6 +136,7 @@ def test_delete_document_removes_storage_then_owner_scoped_record() -> None:
     storage = MagicMock(spec=SupabaseStorageService)
     document_id = str(uuid4())
     repository.get_owned_document.return_value = _record(document_id)
+    repository.mark_deleting.return_value = True
     repository.delete_owned_document.return_value = True
     app.dependency_overrides[get_storage_service] = lambda: storage
     try:
@@ -147,6 +148,7 @@ def test_delete_document_removes_storage_then_owner_scoped_record() -> None:
     storage.delete_document.assert_called_once_with(
         f"owner-1/{document_id}/sample.pdf"
     )
+    repository.mark_deleting.assert_called_once_with(document_id, "owner-1")
     repository.delete_owned_document.assert_called_once_with(document_id, "owner-1")
 
 
@@ -156,6 +158,7 @@ def test_delete_document_does_not_remove_record_when_storage_delete_fails() -> N
     storage.delete_document.side_effect = RuntimeError("Storage unavailable")
     document_id = str(uuid4())
     repository.get_owned_document.return_value = _record(document_id)
+    repository.mark_deleting.return_value = True
     app.dependency_overrides[get_storage_service] = lambda: storage
     try:
         response = client.delete(f"/api/v1/documents/{document_id}")
@@ -163,7 +166,49 @@ def test_delete_document_does_not_remove_record_when_storage_delete_fails() -> N
         app.dependency_overrides.clear()
 
     assert response.status_code == 503
+    repository.mark_deleting.assert_called_once_with(document_id, "owner-1")
     repository.delete_owned_document.assert_not_called()
+
+
+def test_delete_document_can_retry_after_storage_failure() -> None:
+    repository = _repository()
+    storage = MagicMock(spec=SupabaseStorageService)
+    storage.delete_document.side_effect = [RuntimeError("temporary"), None]
+    document_id = str(uuid4())
+    repository.get_owned_document.return_value = _record(document_id)
+    repository.mark_deleting.return_value = True
+    repository.delete_owned_document.return_value = True
+    app.dependency_overrides[get_storage_service] = lambda: storage
+    try:
+        first_response = client.delete(f"/api/v1/documents/{document_id}")
+        second_response = client.delete(f"/api/v1/documents/{document_id}")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert first_response.status_code == 503
+    assert second_response.status_code == 204
+    assert storage.delete_document.call_count == 2
+    assert repository.delete_owned_document.call_count == 1
+
+
+def test_delete_document_keeps_deletion_pending_when_database_cleanup_fails() -> None:
+    repository = _repository()
+    storage = MagicMock(spec=SupabaseStorageService)
+    document_id = str(uuid4())
+    repository.get_owned_document.return_value = _record(document_id)
+    repository.mark_deleting.return_value = True
+    repository.delete_owned_document.side_effect = RuntimeError("database unavailable")
+    app.dependency_overrides[get_storage_service] = lambda: storage
+    try:
+        response = client.delete(f"/api/v1/documents/{document_id}")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 503
+    storage.delete_document.assert_called_once_with(
+        f"owner-1/{document_id}/sample.pdf"
+    )
+    repository.delete_owned_document.assert_called_once_with(document_id, "owner-1")
 
 
 def test_delete_document_hides_unowned_documents() -> None:
@@ -177,4 +222,5 @@ def test_delete_document_hides_unowned_documents() -> None:
         app.dependency_overrides.clear()
 
     assert response.status_code == 404
+    repository.mark_deleting.assert_not_called()
     storage.delete_document.assert_not_called()

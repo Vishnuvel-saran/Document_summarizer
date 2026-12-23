@@ -357,6 +357,8 @@
 .status-processing .status-dot { background: #6999c4; animation: pulse 1.3s infinite; }
 .status-failed { color: #a14c45; background: #fbefed; }
 .status-failed .status-dot { background: #c66d63; }
+.status-deleting { color: #8a5368; background: #f7edf1; }
+.status-deleting .status-dot { background: #b36b86; animation: pulse 1.3s infinite; }
 .document-card-arrow { color: #a4afa8; font-size: 1rem; }
 .document-skeleton { min-height: 4.3rem; border-bottom: 1px solid #edf0ec; background: linear-gradient(90deg, #fff 20%, #f5f7f3 50%, #fff 80%); background-size: 200% 100%; animation: shimmer 1.5s infinite; }
 .empty-library { padding: 2.2rem; border: 1px dashed #d7dfd7; border-radius: 0.8rem; display: grid; justify-items: center; text-align: center; background: #fff; }

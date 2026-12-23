@@ -1,4 +1,4 @@
-export type DocumentStatus = 'uploaded' | 'processing' | 'ready' | 'failed'
+export type DocumentStatus = 'uploaded' | 'processing' | 'ready' | 'failed' | 'deleting'
 export type DocumentFileType = 'pdf' | 'docx'
 
 export type DocumentRecord = {
